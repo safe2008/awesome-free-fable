@@ -1,0 +1,11 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "llamacpp": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "llama.cpp (local)",
+      "options": { "baseURL": "http://127.0.0.1:8091/v1" },
+      "models": { "qwen4-fable": { "name": "Qwen4-35B-A3B Fable-5 Distill" } }
+    }
+  }
+}

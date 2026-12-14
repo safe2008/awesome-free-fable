@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: The model on Hugging Face (questions about the model itself)
+    url: https://huggingface.co/banyohavlusu23/Qwen4-35B-A3B-Fable-5-Coding-Distilled-GGUF/discussions
+    about: Ask the model's creator about training, quality or new quants.
+  - name: Follow @RitOnchain
+    url: https://x.com/RitOnchain
+    about: New free AI tools almost every day.

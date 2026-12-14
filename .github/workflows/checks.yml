@@ -1,0 +1,41 @@
+name: checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 5 * * 1"   # weekly link check (Monday)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m py_compile scripts/*.py examples/*.py
+      - run: bash -n scripts/*.sh examples/*.sh
+      - run: shellcheck scripts/*.sh examples/*.sh
+      - run: python -c "import json; json.load(open('configs/opencode.json'))"
+      - name: Machine check runs
+        run: python scripts/check.py
+
+  links:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: lycheeverse/lychee-action@v2
+        with:
+          args: >-
+            --no-progress --max-concurrency 8
+            --accept 200,206,301,302,401,403,405,429
+            --exclude "x\.com" --exclude "img\.shields\.io" --exclude "127\.0\.0\.1" --exclude "localhost"
+            "./**/*.md"
+          fail: false
