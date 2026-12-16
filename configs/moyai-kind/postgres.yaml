@@ -1,0 +1,76 @@
+# Postgres for Moyai on kind, applied by scripts/deploy-moyai-kind.sh.
+# The Helm chart does not bundle a database, so this StatefulSet provides one
+# and the chart reads its connection string from the moyai-db Secret.
+# kind's default StorageClass backs the 2Gi claim with a local host path.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: moyai-db
+  namespace: moyai
+type: Opaque
+stringData:
+  DATABASE_URL: postgresql://moyai:moyai@moyai-postgres.moyai.svc.cluster.local:5432/moyai
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: moyai-postgres
+  namespace: moyai
+spec:
+  selector:
+    app: moyai-postgres
+  ports:
+    - port: 5432
+      targetPort: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: moyai-postgres
+  namespace: moyai
+spec:
+  serviceName: moyai-postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app: moyai-postgres
+  template:
+    metadata:
+      labels:
+        app: moyai-postgres
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          env:
+            - name: POSTGRES_USER
+              value: moyai
+            - name: POSTGRES_PASSWORD
+              value: moyai
+            - name: POSTGRES_DB
+              value: moyai
+          ports:
+            - containerPort: 5432
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "moyai", "-d", "moyai"]
+            initialDelaySeconds: 3
+            periodSeconds: 2
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 2Gi

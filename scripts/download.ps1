@@ -1,9 +1,22 @@
-# Download the model file and the engram table into .\models
+# Download the model file and the engram table into the models folder
 #   .\scripts\download.ps1 [QUANT] [ENGRAM]      e.g.  .\scripts\download.ps1 Q4_K_M q8
 # QUANT : Q8_0 | Q6_K | Q4_K_M (default) | IQ4_XS | Q3_K_M | IQ2_XS | IQ2_XXS
 # ENGRAM: q8 (default, 21.8 GB) | q5 (15.4 GB) | iq4 (11.5 GB)
-param([string]$Quant = "Q4_K_M", [string]$Engram = "q8", [string]$Dir = "models")
+# Folder: -Dir, else $env:MODELS_DIR, else MODELS_DIR from the repo's .env, else .\models
+# Very slow transfer? Run  $env:HF_HUB_DISABLE_XET=1  first to use plain HTTP.
+param([string]$Quant = "Q4_K_M", [string]$Engram = "q8", [string]$Dir = "")
 $ErrorActionPreference = "Stop"
+$EnvFile = Join-Path (Split-Path -Parent $PSScriptRoot) ".env"
+if (Test-Path $EnvFile) {
+  foreach ($line in Get-Content $EnvFile) {
+    $t = $line.Trim()
+    if (-not $t -or $t.StartsWith("#") -or $t -notmatch "=") { continue }
+    $k, $v = $t.Split("=", 2)
+    $k = $k.Trim(); $v = $v.Trim().Trim('"')
+    if (-not [Environment]::GetEnvironmentVariable($k)) { Set-Item -Path "Env:$k" -Value $v }
+  }
+}
+if (-not $Dir) { $Dir = if ($env:MODELS_DIR) { $env:MODELS_DIR } else { "models" } }
 $quants = "Q8_0","Q6_K","Q4_K_M","IQ4_XS","Q3_K_M","IQ2_XS","IQ2_XXS"
 if ($quants -notcontains $Quant) { throw "Unknown quant: $Quant" }
 if (-not (Get-Command hf -ErrorAction SilentlyContinue)) { throw "hf not found. Run: pip install -U huggingface_hub" }

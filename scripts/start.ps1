@@ -2,8 +2,19 @@
 #   .\scripts\start.ps1 [QUANT] [ENGRAM] [extra llama-server flags...]
 #   e.g. .\scripts\start.ps1 Q4_K_M q8 --n-cpu-moe 8
 # If llama-server isn't on PATH:  $env:LLAMA_SERVER = "C:\llama\llama-server.exe"
+# Folder: $env:MODELS_DIR, else MODELS_DIR from the repo's .env, else .\models
 param([string]$Quant = "Q4_K_M", [string]$Engram = "q8", [Parameter(ValueFromRemainingArguments = $true)][string[]]$Extra = @())
 $ErrorActionPreference = "Stop"
+$EnvFile = Join-Path (Split-Path -Parent $PSScriptRoot) ".env"
+if (Test-Path $EnvFile) {
+  foreach ($line in Get-Content $EnvFile) {
+    $t = $line.Trim()
+    if (-not $t -or $t.StartsWith("#") -or $t -notmatch "=") { continue }
+    $k, $v = $t.Split("=", 2)
+    $k = $k.Trim(); $v = $v.Trim().Trim('"')
+    if (-not [Environment]::GetEnvironmentVariable($k)) { Set-Item -Path "Env:$k" -Value $v }
+  }
+}
 $Dir = if ($env:MODELS_DIR) { $env:MODELS_DIR } else { "models" }
 $Ctx = if ($env:CTX) { $env:CTX } else { "65536" }
 $Port = if ($env:PORT) { $env:PORT } else { "8091" }

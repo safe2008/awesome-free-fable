@@ -57,7 +57,7 @@ Already comfortable with a terminal? Clone this repo and run four commands:
 
 ```bash
 git clone https://github.com/RitOnchain/awesome-free-fable && cd awesome-free-fable
-python scripts/check.py                 # tells you which files fit your machine
+python3 scripts/check.py                 # tells you which files fit your machine
 bash scripts/download.sh Q4_K_M q8      # model + engram table into ./models
 bash scripts/start.sh Q4_K_M q8         # server at http://127.0.0.1:8091
 ```
@@ -144,6 +144,9 @@ Make a folder and go into it:
 ```bash
 mkdir awesome-free-fable && cd awesome-free-fable
 ```
+
+> [!TIP]
+> **Models on another drive?** The scripts save to `./models` by default. To use a different folder, copy `.env.example` to `.env` and set `MODELS_DIR` there, for example `MODELS_DIR=/Volumes/LLM_DRIVE/models`. `download.sh`, `start.sh`, `check.py` and the PowerShell scripts read that file automatically, and a real environment variable (`MODELS_DIR=... bash scripts/download.sh`) still wins over it.
 
 ### File 1: the model (pick your size from Step 0)
 
@@ -298,7 +301,10 @@ More in [`examples/`](examples): [tool calling](examples/tool_calling.py) the wa
 | `hf: command not found` | The downloader isn't installed | Run `pip install -U huggingface_hub`, then restart the terminal |
 | `llama-server: not found` | It isn't on your PATH | Run it from the llama.cpp folder, or use the full path |
 | A download stopped | Network hiccup | Run the same `hf download` command again |
+| Download crawls at a few KB/s | Hugging Face's Xet transfer is stalling on your connection | Stop it, then re-run as `HF_HUB_DISABLE_XET=1 bash scripts/download.sh Q4_K_M q8` (Windows: `$env:HF_HUB_DISABLE_XET=1` first) |
+| "Still waiting to acquire lock on ... .lock" | Another `hf download` for the same file is already running | Let that one finish, or close it first; the lock frees by itself when that process exits |
 | Very slow replies | It's running mostly on the CPU | Normal on low VRAM; use a smaller file or lower `-c` |
+| `exceeds the available context size (65536 tokens)` | The chat is longer than the server's `-c` window | Give the server a bigger one: `CTX=131072 bash scripts/start.sh Q4_K_M q8`, then `MODEL_CTX=131072 bash scripts/setup-litellm.sh` so the gateway advertises the same window. Each extra token costs KV cache memory, so lower it again if the server runs out |
 | Cline says "connection refused" | The server isn't running | Make sure the Step 3 terminal is still open |
 | Cline or OpenCode can't find the model | Model name mismatch | Start with `--alias qwen4-fable` and use that exact Model ID |
 

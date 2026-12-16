@@ -1,0 +1,56 @@
+# Helm values for running Moyai on the kind cluster with
+# scripts/deploy-moyai-kind.sh. Local model, no registry: the image is built on
+# this machine and loaded with `kind load docker-image`.
+replicaCount: 1
+
+# Left empty on purpose: the chart falls back to the in-cluster Service URL,
+# which the runner can reach. Open the UI with:
+#   kubectl -n moyai port-forward svc/moyai 8787:8787
+publicUrl: ""
+
+image:
+  repository: moyai
+  tag: kind
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  port: 8787
+
+# No Temporal in kind: turns run in the server process, like the local stack.
+# Add temporal.address here once a frontend exists in the cluster.
+
+auth:
+  # dev = no sign-in. Only for a throwaway local cluster.
+  mode: dev
+
+database:
+  # Created by configs/moyai-kind/postgres.yaml.
+  existingSecret: moyai-db
+
+gateway:
+  # host-gateway.moyai forwards to the LiteLLM proxy on this Mac; the Service
+  # and EndpointSlice are created by scripts/deploy-moyai-kind.sh. Docker
+  # Desktop forwards the proxy's 127.0.0.1:4000 publish to Pods, so nothing has
+  # to be re-bound to 0.0.0.0.
+  apiBase: "http://host-gateway.moyai.svc.cluster.local:4000/v1"
+  defaultModel: qwen4-fable-llamacpp
+  # LITELLM_API_KEY, created by the deploy script from litellm/.env.
+  existingSecret: moyai-gateway
+
+opensandbox:
+  # Fixed runner pool (configs/moyai-kind/runner.yaml) instead of OpenSandbox
+  # CRDs. One entry per runner Pod; keep this list in step with `replicas`.
+  staticEndpoints: "http://moyai-runner-0.moyai-runner.moyai.svc.cluster.local:8788,http://moyai-runner-1.moyai-runner.moyai.svc.cluster.local:8788"
+
+# Nothing in kind listens on the chart's default Alloy address.
+otel:
+  endpoint: ""
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    cpu: "2"
+    memory: 2Gi

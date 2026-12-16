@@ -1,0 +1,81 @@
+# Static runner pool for Moyai on kind, applied by scripts/deploy-moyai-kind.sh.
+# The Helm chart normally asks OpenSandbox for warm Pods; on kind we skip that
+# and give it a small fixed pool instead (opensandbox.staticEndpoints).
+# Same image as the control plane, different entrypoint, per the Moyai README.
+#
+# A StatefulSet behind a headless Service gives each runner a stable DNS name,
+# so the chart's static endpoint list can hold one entry per runner:
+#   moyai-runner-0.moyai-runner.moyai.svc.cluster.local:8788
+#   moyai-runner-1.moyai-runner.moyai.svc.cluster.local:8788
+# Scale `replicas` and the list in configs/moyai-values-kind.yaml together.
+apiVersion: v1
+kind: Service
+metadata:
+  name: moyai-runner
+  namespace: moyai
+spec:
+  clusterIP: None
+  selector:
+    app: moyai-runner
+  ports:
+    - port: 8788
+      targetPort: 8788
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: moyai-runner
+  namespace: moyai
+spec:
+  serviceName: moyai-runner
+  replicas: 2
+  selector:
+    matchLabels:
+      app: moyai-runner
+  template:
+    metadata:
+      labels:
+        app: moyai-runner
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+      containers:
+        - name: runner
+          image: moyai:kind
+          imagePullPolicy: IfNotPresent
+          command: ["node", "/app/packages/runner/dist/index.js"]
+          env:
+            - name: PORT
+              value: "8788"
+            - name: HOST
+              value: "0.0.0.0"
+            - name: HOME
+              value: /workspace
+            - name: MOYAI_WORKSPACE_DIR
+              value: /workspace
+            # The runner fetches skills and reports links through the control
+            # plane's in-cluster Service DNS, not the port-forwarded address.
+            - name: MOYAI_PUBLIC_URL
+              value: http://moyai.moyai.svc.cluster.local:8787
+          ports:
+            - containerPort: 8788
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8788
+            periodSeconds: 3
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 4Gi
+          volumeMounts:
+            - name: workspace
+              mountPath: /workspace
+      volumes:
+        - name: workspace
+          emptyDir: {}

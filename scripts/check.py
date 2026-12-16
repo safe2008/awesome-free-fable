@@ -80,14 +80,44 @@ def pick(vram, ram, unified):
     return quant, flags, engram, note.strip()
 
 
+def models_dir():
+    """MODELS_DIR from the environment, else the repo's .env, else ./models."""
+    if os.environ.get("MODELS_DIR"):
+        return os.environ["MODELS_DIR"]
+    env = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
+    try:
+        for line in open(env):
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            if key.strip() == "MODELS_DIR":
+                return value.strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return "models"
+
+
+def disk_probe(path):
+    """The folder whose filesystem holds `path`; nearest existing parent if it doesn't exist yet."""
+    probe = os.path.abspath(path)
+    while not os.path.isdir(probe):
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            break
+        probe = parent
+    return probe
+
+
 def main():
     ram = ram_gb()
     name, vram, unified = gpu()
-    free = shutil.disk_usage(os.getcwd()).free / 1024 ** 3
+    where = models_dir()
+    free = shutil.disk_usage(disk_probe(where)).free / 1024 ** 3
     print("awesome-free-fable · machine check\n")
     print(f"  GPU        : {name or 'none found'}" + (f" ({vram:.0f} GB VRAM)" if vram else ""))
     print(f"  RAM        : {ram:.0f} GB" if ram else "  RAM        : unknown")
-    print(f"  Free disk  : {free:.0f} GB (in {os.getcwd()})\n")
+    print(f"  Free disk  : {free:.0f} GB (in {where})\n")
     if ram is None:
         print("Couldn't read your RAM. Use the table in the README instead.")
         return

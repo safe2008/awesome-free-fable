@@ -1,0 +1,25 @@
+# Postgres for Moyai, started by scripts/setup-moyai.sh.
+# Moyai keeps its users, sessions, settings and Slack grants here. The LiteLLM
+# quickstart stack from scripts/setup-litellm.sh has its own database; this one
+# is separate on purpose so you can tear down either stack alone.
+#
+# Host port defaults to 5433 to stay clear of a local Postgres on 5432.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: moyai
+      POSTGRES_PASSWORD: moyai
+      POSTGRES_DB: moyai
+    ports:
+      - "127.0.0.1:${MOYAI_DB_PORT:-5433}:5432"
+    volumes:
+      - moyai-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U moyai -d moyai"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  moyai-db:

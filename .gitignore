@@ -1,4 +1,6 @@
 models/
+litellm/
+.moyai/
 *.gguf
 *.gguf_file
 *.safetensors

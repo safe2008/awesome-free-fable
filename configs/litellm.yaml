@@ -1,0 +1,23 @@
+# LiteLLM proxy config: two local runtimes behind one OpenAI-compatible gateway.
+# Started by scripts/setup-litellm.sh, which fills in the __PLACEHOLDERS__:
+#   __MODEL_CTX__        context window of both servers (CTX / MODEL_CTX, default 65536)
+#   __MODEL_MAX_OUTPUT__ reserved output tokens (MODEL_MAX_OUTPUT, default 8192)
+# Clients read these through GET /v1/models, so they must match the -c value the
+# servers were started with or long conversations fail with ContextWindowExceeded.
+model_list:
+  - model_name: qwen4-fable-llamacpp
+    litellm_params:
+      model: openai/qwen4-fable
+      api_base: os.environ/LLAMACPP_API_BASE
+      api_key: os.environ/LLAMACPP_API_KEY
+    model_info:
+      max_input_tokens: __MODEL_CTX__
+      max_output_tokens: __MODEL_MAX_OUTPUT__
+  - model_name: qwen4-fable-vllm
+    litellm_params:
+      model: openai/qwen4-fable
+      api_base: os.environ/VLLM_API_BASE
+      api_key: os.environ/VLLM_API_KEY
+    model_info:
+      max_input_tokens: __MODEL_CTX__
+      max_output_tokens: __MODEL_MAX_OUTPUT__

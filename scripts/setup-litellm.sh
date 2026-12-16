@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Set up the LiteLLM proxy (Docker quickstart stack: gateway + Postgres + Admin UI)
+# and route it to both local runtimes:
+#   qwen4-fable-llamacpp -> LLAMACPP_API_BASE (default http://host.docker.internal:8091/v1)
+#   qwen4-fable-vllm     -> VLLM_API_BASE     (default http://host.docker.internal:8092/v1)
+#
+#   bash scripts/setup-litellm.sh [up|status|logs|down|restart]   (default: up)
+#
+# Env: LITELLM_DIR (default <repo>/litellm), LITELLM_PORT (default 4000),
+#      LLAMACPP_API_BASE, LLAMACPP_API_KEY, VLLM_API_BASE, VLLM_API_KEY,
+#      MODEL_CTX (context window advertised to clients; default CTX or 65536),
+#      MODEL_MAX_OUTPUT (reserved output tokens, default 8192)
+# Files in LITELLM_DIR: config.yaml, docker-compose.quickstart.yml,
+# docker-compose.litellm.yml, .env (random master/salt keys; keep .env).
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [ -f "$ROOT/.env" ]; then
+  while IFS='=' read -r key value; do
+    key="${key%$'\r'}"; value="${value%$'\r'}"
+    case "$key" in ''|'#'*) continue ;; esac
+    [ -n "${!key-}" ] || export "$key=$value"
+  done < "$ROOT/.env"
+fi
+ACTION="${1:-up}"
+case "$ACTION" in up|status|logs|down|restart) ;; *) echo "Usage: bash scripts/setup-litellm.sh [up|status|logs|down|restart]" >&2; exit 1;; esac
+DIR="${LITELLM_DIR:-$ROOT/litellm}"
+QUICKSTART_URL="https://raw.githubusercontent.com/BerriAI/litellm/main/litellm/deploy/docker/docker-compose.quickstart.yml"
+COMPOSE=(docker compose -f docker-compose.quickstart.yml -f docker-compose.litellm.yml)
+
+command -v docker >/dev/null || { echo "docker not found. Install Docker Desktop (or Docker Engine + Compose v2)." >&2; exit 1; }
+docker compose version >/dev/null 2>&1 || { echo "docker compose v2 not found." >&2; exit 1; }
+docker info >/dev/null 2>&1 || { echo "Docker daemon is not running. Start it with: bash scripts/docker.sh start" >&2; exit 1; }
+
+if [ "$ACTION" != up ]; then
+  [ -f "$DIR/.env" ] || { echo "LiteLLM is not set up yet. Run: bash scripts/setup-litellm.sh" >&2; exit 1; }
+  cd "$DIR"
+  case "$ACTION" in
+    status)  "${COMPOSE[@]}" ps ;;
+    logs)    "${COMPOSE[@]}" logs -f litellm ;;
+    down)    "${COMPOSE[@]}" down ;;
+    restart) "${COMPOSE[@]}" restart ;;
+  esac
+  exit 0
+fi
+
+mkdir -p "$DIR"
+MODEL_CTX="${MODEL_CTX:-${CTX:-65536}}"
+MODEL_MAX_OUTPUT="${MODEL_MAX_OUTPUT:-8192}"
+case "$MODEL_CTX$MODEL_MAX_OUTPUT" in *[!0-9]*|'') echo "MODEL_CTX and MODEL_MAX_OUTPUT must be numbers of tokens." >&2; exit 1 ;; esac
+# Fill in the context window so clients see the same limit the servers were started with.
+sed -e "s/__MODEL_CTX__/$MODEL_CTX/g" -e "s/__MODEL_MAX_OUTPUT__/$MODEL_MAX_OUTPUT/g" \
+  "$ROOT/configs/litellm.yaml" > "$DIR/config.yaml"
+cp "$ROOT/configs/litellm.compose.yml" "$DIR/docker-compose.litellm.yml"
+if [ ! -f "$DIR/docker-compose.quickstart.yml" ]; then
+  command -v curl >/dev/null || { echo "curl not found." >&2; exit 1; }
+  curl -fsSL "$QUICKSTART_URL" -o "$DIR/docker-compose.quickstart.yml"
+fi
+if [ ! -f "$DIR/.env" ]; then
+  command -v openssl >/dev/null || { echo "openssl not found." >&2; exit 1; }
+  umask 077
+  {
+    printf 'LITELLM_MASTER_KEY=sk-%s\n' "$(openssl rand -hex 32)"
+    printf 'LITELLM_SALT_KEY=sk-%s\n' "$(openssl rand -hex 32)"
+    printf 'POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 24)"
+    printf 'LITELLM_BIND=127.0.0.1:\n'
+    printf 'LITELLM_PORT=%s\n' "${LITELLM_PORT:-4000}"
+    printf 'LLAMACPP_API_BASE=%s\n' "${LLAMACPP_API_BASE:-http://host.docker.internal:8091/v1}"
+    printf 'LLAMACPP_API_KEY=%s\n' "${LLAMACPP_API_KEY:-none}"
+    printf 'VLLM_API_BASE=%s\n' "${VLLM_API_BASE:-http://host.docker.internal:8092/v1}"
+    printf 'VLLM_API_KEY=%s\n' "${VLLM_API_KEY:-none}"
+  } > "$DIR/.env"
+fi
+cd "$DIR"
+"${COMPOSE[@]}" up -d
+PORT="$(sed -n 's/^LITELLM_PORT=//p' .env | tail -1)"
+echo
+echo "LiteLLM is starting."
+echo "  Admin UI : http://127.0.0.1:${PORT:-4000}/ui  (username: admin, password: LITELLM_MASTER_KEY in $DIR/.env)"
+echo "  API      : http://127.0.0.1:${PORT:-4000}/v1"
+echo "  Models   : qwen4-fable-llamacpp (start with: bash scripts/start.sh Q4_K_M q8)"
+echo "             qwen4-fable-vllm     (start with: bash scripts/start-vllm.sh)"
+echo "  Context  : each model advertises ${MODEL_CTX} tokens; start the servers with the same CTX"
+echo "             (CTX=${MODEL_CTX} bash scripts/start.sh Q4_K_M q8)"
+echo "  Logs     : bash scripts/setup-litellm.sh logs"
