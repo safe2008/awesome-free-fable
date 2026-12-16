@@ -1,0 +1,552 @@
+// Fable Control — menu bar app plus a small window for the two local scripts:
+//   scripts/docker.sh      start / stop / restart Docker Desktop
+//   scripts/start-vllm.sh  start the model server on :8092 (scripts/stop.sh stops it)
+//
+// Build and install with: bash scripts/build-menubar.sh
+// The app has no Dock icon (LSUIElement); the ⚡ menu bar item and the window are
+// the two ways in. If the menu bar is full macOS hides the icon behind «, so the
+// window is the reliable entrance: open it from Spotlight, or via the menu item.
+
+import AppKit
+
+// Where the app finds the scripts. scripts/build-menubar.sh writes the repo path
+// into RepoPath.swift at build time; FABLE_REPO overrides it at run time.
+private let repoRoot = URL(fileURLWithPath:
+    ProcessInfo.processInfo.environment["FABLE_REPO"] ?? repoRootDefault)
+
+// The port scripts/start-vllm.sh listens on (PORT, default 8092).
+private let modelPort = 8092
+
+private let logDir = FileManager.default.homeDirectoryForCurrentUser
+    .appendingPathComponent("Library/Logs/FableControl", isDirectory: true)
+
+// A login-agent app does not inherit the shell PATH, so add the places docker lives.
+private let searchPath = [
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/Applications/Docker.app/Contents/Resources/bin",
+    "/usr/bin", "/bin", "/usr/sbin", "/sbin",
+].joined(separator: ":")
+
+private enum ServiceState {
+    case unknown      // not probed yet
+    case stopped
+    case starting     // our own action is running
+    case stopping
+    case loading      // server is up but still loading the model (/health -> 503)
+    case running
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+
+    private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private let menu = NSMenu()
+    private var window: NSWindow?
+    private var windowLabels: [String: NSTextField] = [:]
+    private var windowButtons: [String: NSButton] = [:]
+    private var menuItems: [String: NSMenuItem] = [:]
+
+    // Docker
+    private var dockerState = ServiceState.unknown
+    private var dockerVersion: String?
+    private var dockerDesktopOpen = false
+
+    // Model server
+    private var modelState = ServiceState.unknown
+
+    private var tickCount = 0
+    private var dockerProbeRunning = false
+
+    private lazy var session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 2
+        config.timeoutIntervalForResource = 2
+        config.waitsForConnectivity = false
+        return URLSession(configuration: config)
+    }()
+
+    // MARK: - Lifecycle
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        try? FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
+        buildMenu()
+        statusItem.menu = menu
+        statusItem.button?.toolTip = "Fable Control — Docker Desktop and the model server"
+        refresh()
+
+        probeModel()
+        probeDocker()
+
+        let timer = Timer(timeInterval: 3, repeats: true) { [weak self] _ in self?.tick() }
+        timer.tolerance = 0.5
+        RunLoop.main.add(timer, forMode: .common)
+
+        // A menu bar icon is easy to miss (and easy for macOS to hide), so show the
+        // window the first time the app runs.
+        if !UserDefaults.standard.bool(forKey: "showedPanelOnce") {
+            UserDefaults.standard.set(true, forKey: "showedPanelOnce")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                self?.showPanel()
+            }
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showPanel()
+        return false
+    }
+
+    // MARK: - Menu
+
+    private func buildMenu() {
+        menu.delegate = self
+        // We enable and disable items ourselves; otherwise AppKit validation wins.
+        menu.autoenablesItems = false
+
+        add(id: "dockerStatus", title: "Docker Desktop: …", action: nil)
+        add(id: "dockerStart", title: "Start Docker Desktop", action: #selector(startDocker))
+        add(id: "dockerStop", title: "Stop Docker Desktop", action: #selector(stopDocker))
+        add(id: "dockerRestart", title: "Restart Docker Desktop", action: #selector(restartDocker))
+
+        menu.addItem(.separator())
+
+        add(id: "modelStatus", title: "Model server: …", action: nil)
+        add(id: "modelStart", title: "Start model server", action: #selector(startModel))
+        add(id: "modelStop", title: "Stop model server", action: #selector(stopModel))
+        add(id: "modelOpen", title: "Open chat UI", action: #selector(openChatUI))
+
+        menu.addItem(.separator())
+
+        add(id: "panel", title: "Open control panel…", action: #selector(showPanel))
+        add(id: "logs", title: "Open logs", action: #selector(openLogs))
+        add(id: "quit", title: "Quit Fable Control", action: #selector(quit), shortcut: "q")
+    }
+
+    private func add(id: String, title: String, action: Selector?, shortcut: String = "") {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: shortcut)
+        item.target = action == nil ? nil : self
+        menu.addItem(item)
+        menuItems[id] = item
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        refresh()
+        probeModel()
+        probeDocker()
+    }
+
+    @objc private func showPanel() {
+        if window == nil { window = makeWindow() }
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
+        refresh()
+    }
+
+    // MARK: - Window
+
+    private func makeWindow() -> NSWindow {
+        let size = NSSize(width: 420, height: 320)
+        let new = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                           styleMask: [.titled, .closable],
+                           backing: .buffered,
+                           defer: false)
+        new.title = "Fable Control"
+        new.isReleasedWhenClosed = false
+        new.center()
+
+        let content = NSView(frame: NSRect(origin: .zero, size: size))
+
+        let title = NSTextField(labelWithString: "Local model stack")
+        title.font = .systemFont(ofSize: 14, weight: .semibold)
+        title.frame = NSRect(x: 20, y: 284, width: 380, height: 20)
+        content.addSubview(title)
+
+        addRow(to: content, y: 216, statusID: "dockerStatus",
+               buttons: [("dockerStart", "Start", #selector(startDocker)),
+                         ("dockerStop", "Stop", #selector(stopDocker)),
+                         ("dockerRestart", "Restart", #selector(restartDocker))])
+
+        addRow(to: content, y: 144, statusID: "modelStatus",
+               buttons: [("modelStart", "Start", #selector(startModel)),
+                         ("modelStop", "Stop", #selector(stopModel)),
+                         ("modelOpen", "Open UI", #selector(openChatUI))])
+
+        let hint = NSTextField(wrappingLabelWithString:
+            "The ⚡ icon can be hidden when the menu bar is full (look for «  on the "
+            + "right). To keep it visible, ⌘-drag it where you want it.")
+        hint.font = .systemFont(ofSize: 11)
+        hint.textColor = .secondaryLabelColor
+        hint.frame = NSRect(x: 20, y: 72, width: 380, height: 50)
+        content.addSubview(hint)
+
+        let logs = NSButton(title: "Open logs", target: self, action: #selector(openLogs))
+        logs.bezelStyle = .rounded
+        logs.frame = NSRect(x: 20, y: 26, width: 110, height: 28)
+        content.addSubview(logs)
+
+        let quit = NSButton(title: "Quit", target: self, action: #selector(quit))
+        quit.bezelStyle = .rounded
+        quit.frame = NSRect(x: 290, y: 26, width: 110, height: 28)
+        content.addSubview(quit)
+
+        new.contentView = content
+        return new
+    }
+
+    private func addRow(to view: NSView, y: CGFloat, statusID: String,
+                        buttons: [(String, String, Selector)]) {
+        let label = NSTextField(labelWithString: "…")
+        label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        label.textColor = .secondaryLabelColor
+        label.frame = NSRect(x: 20, y: y + 34, width: 380, height: 18)
+        view.addSubview(label)
+        windowLabels[statusID] = label
+
+        var x: CGFloat = 20
+        for (id, title, action) in buttons {
+            let button = NSButton(title: title, target: self, action: action)
+            button.bezelStyle = .rounded
+            button.frame = NSRect(x: x, y: y, width: 110, height: 28)
+            view.addSubview(button)
+            windowButtons[id] = button
+            x += 130
+        }
+    }
+
+    // MARK: - Status text
+
+    private func dockerTitle() -> String {
+        switch dockerState {
+        case .running:
+            if let v = dockerVersion, !v.isEmpty { return "Docker Desktop: running · engine \(v)" }
+            return "Docker Desktop: running"
+        case .starting:
+            return "Docker Desktop: starting… (up to 2 min)"
+        case .stopping:
+            return "Docker Desktop: stopping…"
+        case .unknown:
+            return dockerDesktopOpen ? "Docker Desktop: open, engine not answering" : "Docker Desktop: checking…"
+        case .stopped, .loading:
+            return dockerDesktopOpen ? "Docker Desktop: open, engine not answering" : "Docker Desktop: stopped"
+        }
+    }
+
+    private func modelTitle() -> String {
+        switch modelState {
+        case .running:  return "Model server: running on :\(modelPort)"
+        case .loading:  return "Model server: loading model…"
+        case .starting: return "Model server: starting…"
+        case .stopping: return "Model server: stopping…"
+        case .unknown:  return "Model server: checking…"
+        case .stopped:  return "Model server: stopped"
+        }
+    }
+
+    private func refresh() {
+        dispatchPrecondition(condition: .onQueue(.main))
+
+        menuItems["dockerStatus"]?.title = dockerTitle()
+        menuItems["modelStatus"]?.title = modelTitle()
+        windowLabels["dockerStatus"]?.stringValue = dockerTitle()
+        windowLabels["modelStatus"]?.stringValue = modelTitle()
+
+        let dockerBusy = dockerState == .starting || dockerState == .stopping
+        let modelBusy = modelState == .starting || modelState == .stopping
+        let dockerUp = dockerState == .running
+        let modelUp = modelState == .running || modelState == .loading
+
+        let enabled: [String: Bool] = [
+            "dockerStart": !dockerBusy && !dockerUp,
+            "dockerStop": !dockerBusy && (dockerUp || dockerDesktopOpen),
+            "dockerRestart": !dockerBusy,
+            "modelStart": !modelBusy && !modelUp,
+            "modelStop": !modelBusy && modelUp,
+            "modelOpen": modelUp,
+        ]
+        for (id, on) in enabled {
+            menuItems[id]?.isEnabled = on
+            windowButtons[id]?.isEnabled = on
+        }
+
+        // The icon carries the headline: model up = filled, otherwise outline.
+        let symbol = modelState == .running
+            ? "bolt.horizontal.circle.fill"
+            : (modelUp ? "bolt.horizontal.circle" : "bolt.horizontal.circle.dashed")
+        if let image = NSImage(systemSymbolName: symbol, accessibilityDescription: modelTitle()) {
+            image.isTemplate = true
+            statusItem.button?.image = image
+        } else {
+            statusItem.button?.title = "Fable"
+        }
+        statusItem.button?.toolTip = "\(dockerTitle())\n\(modelTitle())"
+    }
+
+    // MARK: - Probing
+
+    private func tick() {
+        tickCount += 1
+        probeModel()
+        if tickCount % 2 == 0 { probeDocker() }   // docker info costs a fork; every 6 s is enough
+    }
+
+    private func probeModel() {
+        guard let url = URL(string: "http://127.0.0.1:\(modelPort)/health") else { return }
+        session.dataTask(with: url) { [weak self] _, response, _ in
+            let code = (response as? HTTPURLResponse)?.statusCode
+            DispatchQueue.main.async {
+                guard let self else { return }
+                // Don't let a probe undo an action we just started.
+                if self.modelState == .starting || self.modelState == .stopping { return }
+                if code == 200 {
+                    self.modelState = .running
+                } else if code == 503 {
+                    self.modelState = .loading
+                } else {
+                    self.modelState = .stopped
+                }
+                self.refresh()
+            }
+        }.resume()
+    }
+
+    private func probeDocker() {
+        guard !dockerProbeRunning else { return }
+        if dockerState == .starting || dockerState == .stopping { return }
+        dockerProbeRunning = true
+
+        let desktopOpen = !NSRunningApplication
+            .runningApplications(withBundleIdentifier: "com.docker.docker").isEmpty
+
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var env = ProcessInfo.processInfo.environment
+            env["PATH"] = searchPath + ":" + (env["PATH"] ?? "")
+
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            process.arguments = ["docker", "info", "--format", "{{.ServerVersion}}"]
+            process.environment = env
+            let out = Pipe()
+            process.standardOutput = out
+            process.standardError = FileHandle.nullDevice
+
+            var version: String?
+            do {
+                try process.run()
+                // Never let a wedged daemon block the probe forever.
+                DispatchQueue.global().asyncAfter(deadline: .now() + 6) {
+                    if process.isRunning { process.terminate() }
+                }
+                process.waitUntilExit()
+                if process.terminationStatus == 0 {
+                    let data = out.fileHandleForReading.readDataToEndOfFile()
+                    let text = String(decoding: data, as: UTF8.self)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    version = text.isEmpty ? nil : text
+                }
+            } catch {
+                version = nil
+            }
+
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.dockerProbeRunning = false
+                self.dockerDesktopOpen = desktopOpen
+                self.dockerVersion = version
+                if self.dockerState != .starting && self.dockerState != .stopping {
+                    self.dockerState = version == nil ? .stopped : .running
+                }
+                self.refresh()
+            }
+        }
+    }
+
+    // MARK: - Actions
+
+    @objc private func startDocker() { runDocker("start") }
+    @objc private func stopDocker() { runDocker("stop") }
+
+    @objc private func restartDocker() {
+        dockerState = .stopping
+        refresh()
+        run(script: "scripts/docker.sh", arguments: ["restart"], log: "docker") { [weak self] _ in
+            guard let self else { return }
+            self.dockerState = .unknown
+            self.probeDocker()
+        }
+    }
+
+    private func runDocker(_ action: String) {
+        dockerState = action == "start" ? .starting : .stopping
+        refresh()
+        run(script: "scripts/docker.sh", arguments: [action], log: "docker") { [weak self] _ in
+            guard let self else { return }
+            self.dockerState = .unknown
+            self.probeDocker()
+        }
+    }
+
+    @objc private func startModel() {
+        modelState = .starting
+        refresh()
+        run(script: "scripts/start-vllm.sh", arguments: [], log: "model") { [weak self] _ in
+            guard let self else { return }
+            self.modelState = .unknown
+            self.probeModel()
+        }
+    }
+
+    @objc private func stopModel() {
+        modelState = .stopping
+        refresh()
+        run(script: "scripts/stop.sh", arguments: [], log: "model") { [weak self] _ in
+            guard let self else { return }
+            self.modelState = .unknown
+            self.probeModel()
+        }
+    }
+
+    @objc private func openChatUI() {
+        guard let url = URL(string: "http://127.0.0.1:\(modelPort)") else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    @objc private func openLogs() {
+        NSWorkspace.shared.open(logDir)
+    }
+
+    @objc private func quit() {
+        NSApp.terminate(nil)
+    }
+
+    // MARK: - Running a script
+
+    private func run(script: String, arguments: [String], log name: String,
+                     finished: @escaping (Int32) -> Void) {
+        let handle = makeLogHandle(name)
+        let path = repoRoot.appendingPathComponent(script).path
+
+        guard FileManager.default.fileExists(atPath: path) else {
+            writeTo(handle, "missing script: \(path)\n")
+            try? handle.close()
+            DispatchQueue.main.async { finished(-1) }
+            return
+        }
+
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = searchPath + ":" + (env["PATH"] ?? "")
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.arguments = [path] + arguments
+        process.currentDirectoryURL = repoRoot
+        process.environment = env
+        process.standardOutput = handle
+        process.standardError = handle
+        process.terminationHandler = { proc in
+            try? handle.close()
+            DispatchQueue.main.async { finished(proc.terminationStatus) }
+        }
+
+        do {
+            try process.run()
+        } catch {
+            writeTo(handle, "could not start \(script): \(error)\n")
+            try? handle.close()
+            DispatchQueue.main.async { finished(-1) }
+        }
+    }
+
+}
+
+// MARK: - Shared helpers
+
+private func makeLogHandle(_ name: String) -> FileHandle {
+    let url = logDir.appendingPathComponent("\(name).log")
+    if !FileManager.default.fileExists(atPath: url.path) {
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+    }
+    guard let handle = try? FileHandle(forWritingTo: url) else {
+        return FileHandle.nullDevice
+    }
+    handle.seekToEndOfFile()
+    let stamp = ISO8601DateFormatter().string(from: Date())
+    writeTo(handle, "\n===== \(stamp) =====\n")
+    return handle
+}
+
+private func writeTo(_ handle: FileHandle, _ text: String) {
+    handle.write(Data(text.utf8))
+}
+
+// Headless mode, so the same commands can be used from Shortcuts.app, Automator or
+// a shell alias:  "Fable Control.app/Contents/MacOS/FableControl" --run model-start
+private enum Headless {
+    // A server that keeps running must not keep this command alive; docker.sh and
+    // stop.sh finish on their own, so those are waited for and report a real status.
+    static let detached: Set<String> = ["model-start"]
+
+    static let actions: [String: (script: String, arguments: [String], log: String)] = [
+        "docker-start": ("scripts/docker.sh", ["start"], "docker"),
+        "docker-stop": ("scripts/docker.sh", ["stop"], "docker"),
+        "docker-restart": ("scripts/docker.sh", ["restart"], "docker"),
+        "model-start": ("scripts/start-vllm.sh", [], "model"),
+        "model-stop": ("scripts/stop.sh", [], "model"),
+    ]
+
+    static func execute(_ action: String) -> Int32 {
+        guard let step = actions[action] else {
+            writeTo(FileHandle.standardError, "usage: --run <\(actions.keys.sorted().joined(separator: "|"))>\n")
+            return 64
+        }
+        let path = repoRoot.appendingPathComponent(step.script).path
+        guard FileManager.default.fileExists(atPath: path) else {
+            writeTo(FileHandle.standardError, "missing script: \(path)\n")
+            return 66
+        }
+
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = searchPath + ":" + (env["PATH"] ?? "")
+
+        let handle = makeLogHandle(step.log)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.arguments = [path] + step.arguments
+        process.currentDirectoryURL = repoRoot
+        process.environment = env
+        process.standardOutput = handle
+        process.standardError = handle
+        do {
+            try process.run()
+        } catch {
+            writeTo(handle, "could not start \(step.script): \(error)\n")
+            try? handle.close()
+            return 70
+        }
+        if detached.contains(action) {
+            // Let an immediate failure (missing model file, bad flags) show up, then
+            // leave the server running and return.
+            let deadline = Date().addingTimeInterval(3)
+            while process.isRunning && Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+            return process.isRunning ? 0 : process.terminationStatus
+        }
+
+        process.waitUntilExit()
+        try? handle.close()
+        return process.terminationStatus
+    }
+}
+
+// MARK: - Entry point
+
+let arguments = CommandLine.arguments
+if arguments.count >= 3, arguments[1] == "--run" {
+    exit(Headless.execute(arguments[2]))
+}
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.setActivationPolicy(.accessory)
+app.run()

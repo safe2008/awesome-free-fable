@@ -8,3 +8,4 @@ litellm/
 __pycache__/
 .DS_Store
 .memsearch/
+build/
