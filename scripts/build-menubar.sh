@@ -4,10 +4,12 @@
 #   bash scripts/build-menubar.sh --no-login   build and install, but no login item
 #   bash scripts/build-menubar.sh --uninstall  remove the app and the login item
 #
-# The app is a menu bar item only: no Dock icon, no window. It runs the same two
-# scripts you would run by hand (scripts/docker.sh, scripts/start-vllm.sh,
-# scripts/stop.sh) and writes their output to ~/Library/Logs/FableControl/.
-# Env: FABLE_REPO (repo to point the app at, default the folder this script is in)
+# The app has no Dock icon. It runs the same scripts you would run by hand
+# (scripts/docker.sh, scripts/start-vllm.sh, scripts/stop.sh,
+# scripts/setup-litellm.sh) and writes their output to
+# ~/Library/Logs/FableControl/.
+# Env: FABLE_REPO (repo to point the app at, default the folder this script is in),
+#      FABLE_LITELLM_PORT (gateway port to probe, default LITELLM_PORT in litellm/.env)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

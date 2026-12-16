@@ -1,6 +1,7 @@
-// Fable Control — menu bar app plus a small window for the two local scripts:
-//   scripts/docker.sh      start / stop / restart Docker Desktop
-//   scripts/start-vllm.sh  start the model server on :8092 (scripts/stop.sh stops it)
+// Fable Control — menu bar app plus a small window for the local stack:
+//   scripts/docker.sh         start / stop / restart Docker Desktop
+//   scripts/start-vllm.sh     start the model server on :8092 (scripts/stop.sh stops it)
+//   scripts/setup-litellm.sh  up / down / restart the LiteLLM gateway on :4000
 //
 // Build and install with: bash scripts/build-menubar.sh
 // The app has no Dock icon (LSUIElement); the ⚡ menu bar item and the window are
@@ -16,6 +17,23 @@ private let repoRoot = URL(fileURLWithPath:
 
 // The port scripts/start-vllm.sh listens on (PORT, default 8092).
 private let modelPort = 8092
+
+// The port the LiteLLM gateway binds: FABLE_LITELLM_PORT, else LITELLM_PORT from
+// litellm/.env (scripts/setup-litellm.sh writes it there), else 4000.
+private let litellmPort: Int = {
+    if let raw = ProcessInfo.processInfo.environment["FABLE_LITELLM_PORT"], let port = Int(raw) {
+        return port
+    }
+    let env = repoRoot.appendingPathComponent("litellm/.env")
+    if let text = try? String(contentsOf: env, encoding: .utf8) {
+        for line in text.split(separator: "\n") where line.hasPrefix("LITELLM_PORT=") {
+            let value = line.dropFirst("LITELLM_PORT=".count)
+                .trimmingCharacters(in: .whitespaces)
+            if let port = Int(value) { return port }
+        }
+    }
+    return 4000
+}()
 
 private let logDir = FileManager.default.homeDirectoryForCurrentUser
     .appendingPathComponent("Library/Logs/FableControl", isDirectory: true)
@@ -53,6 +71,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // Model server
     private var modelState = ServiceState.unknown
+
+    // LiteLLM gateway
+    private var litellmState = ServiceState.unknown
 
     private var tickCount = 0
     private var dockerProbeRunning = false
@@ -117,6 +138,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
 
+        add(id: "litellmStatus", title: "LiteLLM gateway: …", action: nil)
+        add(id: "litellmStart", title: "Start LiteLLM gateway", action: #selector(startLitellm))
+        add(id: "litellmStop", title: "Stop LiteLLM gateway", action: #selector(stopLitellm))
+        add(id: "litellmRestart", title: "Restart LiteLLM gateway", action: #selector(restartLitellm))
+        add(id: "litellmOpen", title: "Open LiteLLM admin UI", action: #selector(openLiteLLMUI))
+
+        menu.addItem(.separator())
+
         add(id: "panel", title: "Open control panel…", action: #selector(showPanel))
         add(id: "logs", title: "Open logs", action: #selector(openLogs))
         add(id: "quit", title: "Quit Fable Control", action: #selector(quit), shortcut: "q")
@@ -133,6 +162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refresh()
         probeModel()
         probeDocker()
+        probeLitellm()
     }
 
     @objc private func showPanel() {
@@ -145,7 +175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Window
 
     private func makeWindow() -> NSWindow {
-        let size = NSSize(width: 420, height: 320)
+        let size = NSSize(width: 420, height: 408)
         let new = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                            styleMask: [.titled, .closable],
                            backing: .buffered,
@@ -156,49 +186,74 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let content = NSView(frame: NSRect(origin: .zero, size: size))
 
+        // Stack views from the top down; each call returns the y a view of that
+        // height should start at, so adding a row cannot overlap the one above.
+        var cursor = size.height - 20
+        func stack(_ height: CGFloat, gap: CGFloat) -> CGFloat {
+            cursor -= height
+            let y = cursor
+            cursor -= gap
+            return y
+        }
+
         let title = NSTextField(labelWithString: "Local model stack")
         title.font = .systemFont(ofSize: 14, weight: .semibold)
-        title.frame = NSRect(x: 20, y: 284, width: 380, height: 20)
+        title.frame = NSRect(x: 20, y: stack(20, gap: 18), width: 380, height: 20)
         content.addSubview(title)
 
-        addRow(to: content, y: 216, statusID: "dockerStatus",
+        addRow(to: content, labelY: stack(18, gap: 6), buttonsY: stack(28, gap: 22),
+               statusID: "dockerStatus",
                buttons: [("dockerStart", "Start", #selector(startDocker)),
                          ("dockerStop", "Stop", #selector(stopDocker)),
                          ("dockerRestart", "Restart", #selector(restartDocker))])
 
-        addRow(to: content, y: 144, statusID: "modelStatus",
+        addRow(to: content, labelY: stack(18, gap: 6), buttonsY: stack(28, gap: 22),
+               statusID: "modelStatus",
                buttons: [("modelStart", "Start", #selector(startModel)),
                          ("modelStop", "Stop", #selector(stopModel)),
                          ("modelOpen", "Open UI", #selector(openChatUI))])
 
+        // Four buttons, so narrower ones: 20 + 4*100 keeps the last edge at 412.
+        addRow(to: content, labelY: stack(18, gap: 6), buttonsY: stack(28, gap: 22),
+               statusID: "litellmStatus",
+               buttonWidth: 92, buttonStep: 100,
+               buttons: [("litellmStart", "Start", #selector(startLitellm)),
+                         ("litellmStop", "Stop", #selector(stopLitellm)),
+                         ("litellmRestart", "Restart", #selector(restartLitellm)),
+                         ("litellmOpen", "Admin", #selector(openLiteLLMUI))])
+
         let hint = NSTextField(wrappingLabelWithString:
-            "The ⚡ icon can be hidden when the menu bar is full (look for «  on the "
-            + "right). To keep it visible, ⌘-drag it where you want it.")
+            "LiteLLM runs in Docker, so it can only start while Docker Desktop is "
+            + "running. The ⚡ icon can be hidden when the menu bar is full (look for « "
+            + "on the right); ⌘-drag it to keep it visible.")
         hint.font = .systemFont(ofSize: 11)
         hint.textColor = .secondaryLabelColor
-        hint.frame = NSRect(x: 20, y: 72, width: 380, height: 50)
+        hint.frame = NSRect(x: 20, y: stack(62, gap: 18), width: 380, height: 62)
         content.addSubview(hint)
 
+        let buttonsY = stack(28, gap: 20)
         let logs = NSButton(title: "Open logs", target: self, action: #selector(openLogs))
         logs.bezelStyle = .rounded
-        logs.frame = NSRect(x: 20, y: 26, width: 110, height: 28)
+        logs.frame = NSRect(x: 20, y: buttonsY, width: 110, height: 28)
         content.addSubview(logs)
 
         let quit = NSButton(title: "Quit", target: self, action: #selector(quit))
         quit.bezelStyle = .rounded
-        quit.frame = NSRect(x: 290, y: 26, width: 110, height: 28)
+        quit.frame = NSRect(x: 290, y: buttonsY, width: 110, height: 28)
         content.addSubview(quit)
 
         new.contentView = content
         return new
     }
 
-    private func addRow(to view: NSView, y: CGFloat, statusID: String,
+    private func addRow(to view: NSView, labelY: CGFloat, buttonsY: CGFloat,
+                        statusID: String, buttonWidth: CGFloat = 110,
+                        buttonStep: CGFloat = 130,
                         buttons: [(String, String, Selector)]) {
         let label = NSTextField(labelWithString: "…")
         label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         label.textColor = .secondaryLabelColor
-        label.frame = NSRect(x: 20, y: y + 34, width: 380, height: 18)
+        label.frame = NSRect(x: 20, y: labelY, width: 380, height: 18)
         view.addSubview(label)
         windowLabels[statusID] = label
 
@@ -206,10 +261,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for (id, title, action) in buttons {
             let button = NSButton(title: title, target: self, action: action)
             button.bezelStyle = .rounded
-            button.frame = NSRect(x: x, y: y, width: 110, height: 28)
+            button.frame = NSRect(x: x, y: buttonsY, width: buttonWidth, height: 28)
             view.addSubview(button)
             windowButtons[id] = button
-            x += 130
+            x += buttonStep
         }
     }
 
@@ -242,18 +297,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func litellmTitle() -> String {
+        switch litellmState {
+        case .running:  return "LiteLLM gateway: running on :\(litellmPort)"
+        case .loading:  return "LiteLLM gateway: starting containers…"
+        case .starting: return "LiteLLM gateway: starting…"
+        case .stopping: return "LiteLLM gateway: stopping…"
+        case .unknown:  return "LiteLLM gateway: checking…"
+        case .stopped:  return "LiteLLM gateway: stopped"
+        }
+    }
+
     private func refresh() {
         dispatchPrecondition(condition: .onQueue(.main))
 
         menuItems["dockerStatus"]?.title = dockerTitle()
         menuItems["modelStatus"]?.title = modelTitle()
+        menuItems["litellmStatus"]?.title = litellmTitle()
         windowLabels["dockerStatus"]?.stringValue = dockerTitle()
         windowLabels["modelStatus"]?.stringValue = modelTitle()
+        windowLabels["litellmStatus"]?.stringValue = litellmTitle()
 
         let dockerBusy = dockerState == .starting || dockerState == .stopping
         let modelBusy = modelState == .starting || modelState == .stopping
+        let litellmBusy = litellmState == .starting || litellmState == .stopping
         let dockerUp = dockerState == .running
         let modelUp = modelState == .running || modelState == .loading
+        let litellmUp = litellmState == .running || litellmState == .loading
 
         let enabled: [String: Bool] = [
             "dockerStart": !dockerBusy && !dockerUp,
@@ -262,6 +332,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             "modelStart": !modelBusy && !modelUp,
             "modelStop": !modelBusy && modelUp,
             "modelOpen": modelUp,
+            // The gateway is a Docker stack: no daemon, nothing to start.
+            "litellmStart": !litellmBusy && !litellmUp && dockerUp,
+            "litellmStop": !litellmBusy && litellmUp,
+            "litellmRestart": !litellmBusy && litellmUp,
+            "litellmOpen": litellmUp,
         ]
         for (id, on) in enabled {
             menuItems[id]?.isEnabled = on
@@ -278,7 +353,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             statusItem.button?.title = "Fable"
         }
-        statusItem.button?.toolTip = "\(dockerTitle())\n\(modelTitle())"
+        statusItem.button?.toolTip = "\(dockerTitle())\n\(modelTitle())\n\(litellmTitle())"
     }
 
     // MARK: - Probing
@@ -286,6 +361,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func tick() {
         tickCount += 1
         probeModel()
+        probeLitellm()
         if tickCount % 2 == 0 { probeDocker() }   // docker info costs a fork; every 6 s is enough
     }
 
@@ -303,6 +379,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.modelState = .loading
                 } else {
                     self.modelState = .stopped
+                }
+                self.refresh()
+            }
+        }.resume()
+    }
+
+    private func probeLitellm() {
+        // /health/liveliness answers without the master key; /health wants auth.
+        guard let url = URL(string: "http://127.0.0.1:\(litellmPort)/health/liveliness") else { return }
+        session.dataTask(with: url) { [weak self] _, response, _ in
+            let code = (response as? HTTPURLResponse)?.statusCode
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if self.litellmState == .starting || self.litellmState == .stopping { return }
+                if code == 200 {
+                    self.litellmState = .running
+                } else if code == 503 {
+                    self.litellmState = .loading
+                } else {
+                    self.litellmState = .stopped
                 }
                 self.refresh()
             }
@@ -405,6 +501,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    @objc private func startLitellm() {
+        litellmState = .starting
+        refresh()
+        run(script: "scripts/setup-litellm.sh", arguments: ["up"], log: "litellm") { [weak self] _ in
+            guard let self else { return }
+            self.litellmState = .unknown
+            self.probeLitellm()
+        }
+    }
+
+    @objc private func stopLitellm() {
+        litellmState = .stopping
+        refresh()
+        run(script: "scripts/setup-litellm.sh", arguments: ["down"], log: "litellm") { [weak self] _ in
+            guard let self else { return }
+            self.litellmState = .unknown
+            self.probeLitellm()
+        }
+    }
+
+    @objc private func restartLitellm() {
+        litellmState = .stopping
+        refresh()
+        run(script: "scripts/setup-litellm.sh", arguments: ["restart"], log: "litellm") { [weak self] _ in
+            guard let self else { return }
+            self.litellmState = .unknown
+            self.probeLitellm()
+        }
+    }
+
+    @objc private func openLiteLLMUI() {
+        guard let url = URL(string: "http://127.0.0.1:\(litellmPort)/ui") else { return }
+        NSWorkspace.shared.open(url)
+    }
+
     @objc private func openChatUI() {
         guard let url = URL(string: "http://127.0.0.1:\(modelPort)") else { return }
         NSWorkspace.shared.open(url)
@@ -491,6 +622,9 @@ private enum Headless {
         "docker-restart": ("scripts/docker.sh", ["restart"], "docker"),
         "model-start": ("scripts/start-vllm.sh", [], "model"),
         "model-stop": ("scripts/stop.sh", [], "model"),
+        "litellm-start": ("scripts/setup-litellm.sh", ["up"], "litellm"),
+        "litellm-stop": ("scripts/setup-litellm.sh", ["down"], "litellm"),
+        "litellm-restart": ("scripts/setup-litellm.sh", ["restart"], "litellm"),
     ]
 
     static func execute(_ action: String) -> Int32 {
