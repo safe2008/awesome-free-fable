@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 # Set up the LiteLLM proxy (Docker quickstart stack: gateway + Postgres + Admin UI)
-# and route it to both local runtimes:
-#   qwen4-fable-llamacpp -> LLAMACPP_API_BASE (default http://host.docker.internal:8091/v1)
+# and route it to the local vLLM runtime:
 #   qwen4-fable-vllm     -> VLLM_API_BASE     (default http://host.docker.internal:8092/v1)
 #
 #   bash scripts/setup-litellm.sh [up|status|logs|down|restart]   (default: up)
 #
 # Env: LITELLM_DIR (default <repo>/litellm), LITELLM_PORT (default 4000),
-#      LLAMACPP_API_BASE, LLAMACPP_API_KEY, VLLM_API_BASE, VLLM_API_KEY,
+#      VLLM_API_BASE, VLLM_API_KEY,
 #      MODEL_CTX (context window advertised to clients; default CTX or 65536),
 #      MODEL_MAX_OUTPUT (reserved output tokens, default 8192)
 # Files in LITELLM_DIR: config.yaml, docker-compose.quickstart.yml,
@@ -64,8 +63,6 @@ if [ ! -f "$DIR/.env" ]; then
     printf 'POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 24)"
     printf 'LITELLM_BIND=127.0.0.1:\n'
     printf 'LITELLM_PORT=%s\n' "${LITELLM_PORT:-4000}"
-    printf 'LLAMACPP_API_BASE=%s\n' "${LLAMACPP_API_BASE:-http://host.docker.internal:8091/v1}"
-    printf 'LLAMACPP_API_KEY=%s\n' "${LLAMACPP_API_KEY:-none}"
     printf 'VLLM_API_BASE=%s\n' "${VLLM_API_BASE:-http://host.docker.internal:8092/v1}"
     printf 'VLLM_API_KEY=%s\n' "${VLLM_API_KEY:-none}"
   } > "$DIR/.env"
@@ -77,8 +74,7 @@ echo
 echo "LiteLLM is starting."
 echo "  Admin UI : http://127.0.0.1:${PORT:-4000}/ui  (username: admin, password: LITELLM_MASTER_KEY in $DIR/.env)"
 echo "  API      : http://127.0.0.1:${PORT:-4000}/v1"
-echo "  Models   : qwen4-fable-llamacpp (start with: bash scripts/start.sh Q4_K_M q8)"
-echo "             qwen4-fable-vllm     (start with: bash scripts/start-vllm.sh)"
-echo "  Context  : each model advertises ${MODEL_CTX} tokens; start the servers with the same CTX"
-echo "             (CTX=${MODEL_CTX} bash scripts/start.sh Q4_K_M q8)"
+echo "  Models   : qwen4-fable-vllm     (start with: bash scripts/start-vllm.sh)"
+echo "  Context  : the model advertises ${MODEL_CTX} tokens; start the server with the same CTX"
+echo "             (CTX=${MODEL_CTX} bash scripts/start-vllm.sh)"
 echo "  Logs     : bash scripts/setup-litellm.sh logs"
