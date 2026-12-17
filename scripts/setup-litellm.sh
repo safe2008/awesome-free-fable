@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Set up the LiteLLM proxy (Docker quickstart stack: gateway + Postgres + Admin UI)
-# and route it to the local vLLM runtime:
+# and route it to the local runtimes:
+#   qwen4-fable-llamacpp -> LLAMACPP_API_BASE (default http://host.docker.internal:8093/v1)
 #   qwen4-fable-vllm     -> VLLM_API_BASE     (default http://host.docker.internal:8092/v1)
 #
 #   bash scripts/setup-litellm.sh [up|status|logs|down|restart]   (default: up)
 #
 # Env: LITELLM_DIR (default <repo>/litellm), LITELLM_PORT (default 4000),
-#      VLLM_API_BASE, VLLM_API_KEY,
+#      LLAMACPP_API_BASE, LLAMACPP_API_KEY, VLLM_API_BASE, VLLM_API_KEY,
 #      MODEL_CTX (context window advertised to clients; default CTX or 65536),
 #      MODEL_MAX_OUTPUT (reserved output tokens, default 8192)
 # Files in LITELLM_DIR: config.yaml, docker-compose.quickstart.yml,
@@ -46,8 +47,17 @@ mkdir -p "$DIR"
 MODEL_CTX="${MODEL_CTX:-${CTX:-65536}}"
 MODEL_MAX_OUTPUT="${MODEL_MAX_OUTPUT:-8192}"
 case "$MODEL_CTX$MODEL_MAX_OUTPUT" in *[!0-9]*|'') echo "MODEL_CTX and MODEL_MAX_OUTPUT must be numbers of tokens." >&2; exit 1 ;; esac
+# The backend's single -c window holds input + output together, so advertise
+# max_input_tokens = MODEL_CTX - MODEL_MAX_OUTPUT. Clients then leave room to
+# generate instead of filling the window with the prompt and failing mid-stream.
+MODEL_MAX_INPUT=$((MODEL_CTX - MODEL_MAX_OUTPUT))
+if [ "$MODEL_MAX_INPUT" -le 0 ]; then
+  echo "MODEL_MAX_OUTPUT ($MODEL_MAX_OUTPUT) must be smaller than MODEL_CTX ($MODEL_CTX)." >&2
+  exit 1
+fi
 # Fill in the context window so clients see the same limit the servers were started with.
 sed -e "s/__MODEL_CTX__/$MODEL_CTX/g" -e "s/__MODEL_MAX_OUTPUT__/$MODEL_MAX_OUTPUT/g" \
+  -e "s/__MODEL_MAX_INPUT__/$MODEL_MAX_INPUT/g" \
   "$ROOT/configs/litellm.yaml" > "$DIR/config.yaml"
 cp "$ROOT/configs/litellm.compose.yml" "$DIR/docker-compose.litellm.yml"
 if [ ! -f "$DIR/docker-compose.quickstart.yml" ]; then
@@ -63,6 +73,8 @@ if [ ! -f "$DIR/.env" ]; then
     printf 'POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 24)"
     printf 'LITELLM_BIND=127.0.0.1:\n'
     printf 'LITELLM_PORT=%s\n' "${LITELLM_PORT:-4000}"
+    printf 'LLAMACPP_API_BASE=%s\n' "${LLAMACPP_API_BASE:-http://host.docker.internal:8093/v1}"
+    printf 'LLAMACPP_API_KEY=%s\n' "${LLAMACPP_API_KEY:-none}"
     printf 'VLLM_API_BASE=%s\n' "${VLLM_API_BASE:-http://host.docker.internal:8092/v1}"
     printf 'VLLM_API_KEY=%s\n' "${VLLM_API_KEY:-none}"
   } > "$DIR/.env"
@@ -74,7 +86,8 @@ echo
 echo "LiteLLM is starting."
 echo "  Admin UI : http://127.0.0.1:${PORT:-4000}/ui  (username: admin, password: LITELLM_MASTER_KEY in $DIR/.env)"
 echo "  API      : http://127.0.0.1:${PORT:-4000}/v1"
-echo "  Models   : qwen4-fable-vllm     (start with: bash scripts/start-vllm.sh)"
-echo "  Context  : the model advertises ${MODEL_CTX} tokens; start the server with the same CTX"
+echo "  Models   : qwen4-fable-llamacpp (start with: bash scripts/start-th.sh, :8093)"
+echo "             qwen4-fable-vllm     (start with: bash scripts/start-vllm.sh, :8092)"
+echo "  Context  : the models advertise ${MODEL_CTX} tokens; start each server with the same CTX"
 echo "             (CTX=${MODEL_CTX} bash scripts/start-vllm.sh)"
 echo "  Logs     : bash scripts/setup-litellm.sh logs"

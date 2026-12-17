@@ -1,7 +1,10 @@
 // Fable Control — menu bar app plus a small window for the local stack:
 //   scripts/docker.sh         start / stop / restart Docker Desktop
 //   scripts/start-vllm.sh     start the model server on :8092 (scripts/stop.sh stops it)
+//   scripts/start-th.sh       start the llama.cpp (TH) server on :8093 (scripts/stop-th.sh stops it)
 //   scripts/setup-litellm.sh  up / down / restart the LiteLLM gateway on :4000
+//   scripts/start-cloulflare.sh / stop-cloulflare.sh  connect / disconnect Cloudflare WARP
+//   scripts/stop-all.sh       stop both model servers, the gateway and Docker, then eject the drive
 //
 // Build and install with: bash scripts/build-menubar.sh
 // The app has no Dock icon (LSUIElement); the ⚡ menu bar item and the window are
@@ -17,6 +20,10 @@ private let repoRoot = URL(fileURLWithPath:
 
 // The port scripts/start-vllm.sh listens on (PORT, default 8092).
 private let modelPort = 8092
+
+// The port scripts/start-th.sh listens on (PORT, default 8093), the
+// qwen4-fable-llamacpp route behind the gateway.
+private let llamacppPort = 8093
 
 // The port the LiteLLM gateway binds: FABLE_LITELLM_PORT, else LITELLM_PORT from
 // litellm/.env (scripts/setup-litellm.sh writes it there), else 4000.
@@ -72,11 +79,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // Model server
     private var modelState = ServiceState.unknown
 
+    // llama.cpp (TH) server
+    private var llamacppState = ServiceState.unknown
+
     // LiteLLM gateway
     private var litellmState = ServiceState.unknown
 
+    // Cloudflare WARP
+    private var warpState = ServiceState.unknown
+
     private var tickCount = 0
     private var dockerProbeRunning = false
+    private var warpProbeRunning = false
 
     private lazy var session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
@@ -96,7 +110,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refresh()
 
         probeModel()
+        probeLlamacpp()
         probeDocker()
+        probeWarp()
 
         let timer = Timer(timeInterval: 3, repeats: true) { [weak self] _ in self?.tick() }
         timer.tolerance = 0.5
@@ -138,11 +154,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
 
+        add(id: "llamacppStatus", title: "llama.cpp (TH) server: …", action: nil)
+        add(id: "llamacppStart", title: "Start llama.cpp (TH) server", action: #selector(startLlamacpp))
+        add(id: "llamacppStop", title: "Stop llama.cpp (TH) server", action: #selector(stopLlamacpp))
+        add(id: "llamacppOpen", title: "Open chat UI (TH)", action: #selector(openLlamacppUI))
+
+        menu.addItem(.separator())
+
         add(id: "litellmStatus", title: "LiteLLM gateway: …", action: nil)
         add(id: "litellmStart", title: "Start LiteLLM gateway", action: #selector(startLitellm))
         add(id: "litellmStop", title: "Stop LiteLLM gateway", action: #selector(stopLitellm))
         add(id: "litellmRestart", title: "Restart LiteLLM gateway", action: #selector(restartLitellm))
         add(id: "litellmOpen", title: "Open LiteLLM admin UI", action: #selector(openLiteLLMUI))
+
+        menu.addItem(.separator())
+
+        add(id: "warpStatus", title: "Cloudflare WARP: …", action: nil)
+        add(id: "warpStart", title: "Start Cloudflare WARP", action: #selector(startWarp))
+        add(id: "warpStop", title: "Stop Cloudflare WARP", action: #selector(stopWarp))
+
+        menu.addItem(.separator())
+
+        add(id: "stopAll", title: "Stop all & eject drive", action: #selector(stopAll))
 
         menu.addItem(.separator())
 
@@ -161,8 +194,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
         refresh()
         probeModel()
+        probeLlamacpp()
         probeDocker()
         probeLitellm()
+        probeWarp()
     }
 
     @objc private func showPanel() {
@@ -175,7 +210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Window
 
     private func makeWindow() -> NSWindow {
-        let size = NSSize(width: 420, height: 408)
+        let size = NSSize(width: 420, height: 556)
         let new = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                            styleMask: [.titled, .closable],
                            backing: .buffered,
@@ -213,6 +248,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                          ("modelStop", "Stop", #selector(stopModel)),
                          ("modelOpen", "Open UI", #selector(openChatUI))])
 
+        addRow(to: content, labelY: stack(18, gap: 6), buttonsY: stack(28, gap: 22),
+               statusID: "llamacppStatus",
+               buttons: [("llamacppStart", "Start", #selector(startLlamacpp)),
+                         ("llamacppStop", "Stop", #selector(stopLlamacpp)),
+                         ("llamacppOpen", "Open UI", #selector(openLlamacppUI))])
+
         // Four buttons, so narrower ones: 20 + 4*100 keeps the last edge at 412.
         addRow(to: content, labelY: stack(18, gap: 6), buttonsY: stack(28, gap: 22),
                statusID: "litellmStatus",
@@ -221,6 +262,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                          ("litellmStop", "Stop", #selector(stopLitellm)),
                          ("litellmRestart", "Restart", #selector(restartLitellm)),
                          ("litellmOpen", "Admin", #selector(openLiteLLMUI))])
+
+        addRow(to: content, labelY: stack(18, gap: 6), buttonsY: stack(28, gap: 22),
+               statusID: "warpStatus",
+               buttons: [("warpStart", "Start", #selector(startWarp)),
+                         ("warpStop", "Stop", #selector(stopWarp))])
 
         let hint = NSTextField(wrappingLabelWithString:
             "LiteLLM runs in Docker, so it can only start while Docker Desktop is "
@@ -236,6 +282,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         logs.bezelStyle = .rounded
         logs.frame = NSRect(x: 20, y: buttonsY, width: 110, height: 28)
         content.addSubview(logs)
+
+        let stopAll = NSButton(title: "Stop all", target: self, action: #selector(stopAll))
+        stopAll.bezelStyle = .rounded
+        stopAll.frame = NSRect(x: 155, y: buttonsY, width: 110, height: 28)
+        content.addSubview(stopAll)
 
         let quit = NSButton(title: "Quit", target: self, action: #selector(quit))
         quit.bezelStyle = .rounded
@@ -297,6 +348,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func llamacppTitle() -> String {
+        switch llamacppState {
+        case .running:  return "llama.cpp (TH) server: running on :\(llamacppPort)"
+        case .loading:  return "llama.cpp (TH) server: loading model…"
+        case .starting: return "llama.cpp (TH) server: starting…"
+        case .stopping: return "llama.cpp (TH) server: stopping…"
+        case .unknown:  return "llama.cpp (TH) server: checking…"
+        case .stopped:  return "llama.cpp (TH) server: stopped"
+        }
+    }
+
     private func litellmTitle() -> String {
         switch litellmState {
         case .running:  return "LiteLLM gateway: running on :\(litellmPort)"
@@ -308,22 +370,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func warpTitle() -> String {
+        switch warpState {
+        case .running:          return "Cloudflare WARP: connected"
+        case .starting:         return "Cloudflare WARP: connecting…"
+        case .stopping:         return "Cloudflare WARP: disconnecting…"
+        case .unknown:          return "Cloudflare WARP: checking…"
+        case .stopped, .loading: return "Cloudflare WARP: disconnected"
+        }
+    }
+
     private func refresh() {
         dispatchPrecondition(condition: .onQueue(.main))
 
         menuItems["dockerStatus"]?.title = dockerTitle()
         menuItems["modelStatus"]?.title = modelTitle()
+        menuItems["llamacppStatus"]?.title = llamacppTitle()
         menuItems["litellmStatus"]?.title = litellmTitle()
+        menuItems["warpStatus"]?.title = warpTitle()
         windowLabels["dockerStatus"]?.stringValue = dockerTitle()
         windowLabels["modelStatus"]?.stringValue = modelTitle()
+        windowLabels["llamacppStatus"]?.stringValue = llamacppTitle()
         windowLabels["litellmStatus"]?.stringValue = litellmTitle()
+        windowLabels["warpStatus"]?.stringValue = warpTitle()
 
         let dockerBusy = dockerState == .starting || dockerState == .stopping
         let modelBusy = modelState == .starting || modelState == .stopping
+        let llamacppBusy = llamacppState == .starting || llamacppState == .stopping
         let litellmBusy = litellmState == .starting || litellmState == .stopping
+        let warpBusy = warpState == .starting || warpState == .stopping
         let dockerUp = dockerState == .running
         let modelUp = modelState == .running || modelState == .loading
+        let llamacppUp = llamacppState == .running || llamacppState == .loading
         let litellmUp = litellmState == .running || litellmState == .loading
+        let warpUp = warpState == .running
 
         let enabled: [String: Bool] = [
             "dockerStart": !dockerBusy && !dockerUp,
@@ -332,28 +412,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             "modelStart": !modelBusy && !modelUp,
             "modelStop": !modelBusy && modelUp,
             "modelOpen": modelUp,
+            "llamacppStart": !llamacppBusy && !llamacppUp,
+            "llamacppStop": !llamacppBusy && llamacppUp,
+            "llamacppOpen": llamacppUp,
             // The gateway is a Docker stack: no daemon, nothing to start.
             "litellmStart": !litellmBusy && !litellmUp && dockerUp,
             "litellmStop": !litellmBusy && litellmUp,
             "litellmRestart": !litellmBusy && litellmUp,
             "litellmOpen": litellmUp,
+            "warpStart": !warpBusy && !warpUp,
+            "warpStop": !warpBusy && warpUp,
         ]
         for (id, on) in enabled {
             menuItems[id]?.isEnabled = on
             windowButtons[id]?.isEnabled = on
         }
 
-        // The icon carries the headline: model up = filled, otherwise outline.
-        let symbol = modelState == .running
+        // The icon carries the headline: a model running = filled, a model loading
+        // = outline, otherwise dashed. Either model server counts.
+        let anyRunning = modelState == .running || llamacppState == .running
+        let anyUp = modelUp || llamacppUp
+        let symbol = anyRunning
             ? "bolt.horizontal.circle.fill"
-            : (modelUp ? "bolt.horizontal.circle" : "bolt.horizontal.circle.dashed")
+            : (anyUp ? "bolt.horizontal.circle" : "bolt.horizontal.circle.dashed")
         if let image = NSImage(systemSymbolName: symbol, accessibilityDescription: modelTitle()) {
             image.isTemplate = true
             statusItem.button?.image = image
         } else {
             statusItem.button?.title = "Fable"
         }
-        statusItem.button?.toolTip = "\(dockerTitle())\n\(modelTitle())\n\(litellmTitle())"
+        statusItem.button?.toolTip = "\(dockerTitle())\n\(modelTitle())\n\(llamacppTitle())\n\(litellmTitle())\n\(warpTitle())"
     }
 
     // MARK: - Probing
@@ -361,8 +449,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func tick() {
         tickCount += 1
         probeModel()
+        probeLlamacpp()
         probeLitellm()
         if tickCount % 2 == 0 { probeDocker() }   // docker info costs a fork; every 6 s is enough
+        if tickCount % 2 == 0 { probeWarp() }     // warp-cli status costs a fork too
     }
 
     private func probeModel() {
@@ -379,6 +469,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.modelState = .loading
                 } else {
                     self.modelState = .stopped
+                }
+                self.refresh()
+            }
+        }.resume()
+    }
+
+    private func probeLlamacpp() {
+        guard let url = URL(string: "http://127.0.0.1:\(llamacppPort)/health") else { return }
+        session.dataTask(with: url) { [weak self] _, response, _ in
+            let code = (response as? HTTPURLResponse)?.statusCode
+            DispatchQueue.main.async {
+                guard let self else { return }
+                // Don't let a probe undo an action we just started.
+                if self.llamacppState == .starting || self.llamacppState == .stopping { return }
+                if code == 200 {
+                    self.llamacppState = .running
+                } else if code == 503 {
+                    self.llamacppState = .loading
+                } else {
+                    self.llamacppState = .stopped
                 }
                 self.refresh()
             }
@@ -456,6 +566,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func probeWarp() {
+        guard !warpProbeRunning else { return }
+        if warpState == .starting || warpState == .stopping { return }
+        warpProbeRunning = true
+
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var env = ProcessInfo.processInfo.environment
+            env["PATH"] = searchPath + ":" + (env["PATH"] ?? "")
+
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            process.arguments = ["warp-cli", "status"]
+            process.environment = env
+            let out = Pipe()
+            process.standardOutput = out
+            process.standardError = FileHandle.nullDevice
+
+            // nil = warp-cli missing or failed; true/false = connected or not.
+            var connected: Bool?
+            do {
+                try process.run()
+                DispatchQueue.global().asyncAfter(deadline: .now() + 4) {
+                    if process.isRunning { process.terminate() }
+                }
+                process.waitUntilExit()
+                if process.terminationStatus == 0 {
+                    let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                    connected = text.contains("Connected") && !text.contains("Disconnected")
+                }
+            } catch {
+                connected = nil
+            }
+
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.warpProbeRunning = false
+                if self.warpState != .starting && self.warpState != .stopping {
+                    switch connected {
+                    case .some(true):  self.warpState = .running
+                    case .some(false): self.warpState = .stopped
+                    case .none:        self.warpState = .unknown
+                    }
+                }
+                self.refresh()
+            }
+        }
+    }
+
     // MARK: - Actions
 
     @objc private func startDocker() { runDocker("start") }
@@ -501,6 +659,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    @objc private func startLlamacpp() {
+        llamacppState = .starting
+        refresh()
+        run(script: "scripts/start-th.sh", arguments: [], log: "llamacpp") { [weak self] _ in
+            guard let self else { return }
+            self.llamacppState = .unknown
+            self.probeLlamacpp()
+        }
+    }
+
+    @objc private func stopLlamacpp() {
+        llamacppState = .stopping
+        refresh()
+        run(script: "scripts/stop-th.sh", arguments: [], log: "llamacpp") { [weak self] _ in
+            guard let self else { return }
+            self.llamacppState = .unknown
+            self.probeLlamacpp()
+        }
+    }
+
     @objc private func startLitellm() {
         litellmState = .starting
         refresh()
@@ -531,6 +709,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    @objc private func stopAll() {
+        // Stop both model servers, the gateway and Docker, then eject the models drive.
+        modelState = .stopping
+        llamacppState = .stopping
+        litellmState = .stopping
+        dockerState = .stopping
+        refresh()
+        run(script: "scripts/stop-all.sh", arguments: [], log: "stack") { [weak self] _ in
+            guard let self else { return }
+            self.modelState = .unknown
+            self.llamacppState = .unknown
+            self.litellmState = .unknown
+            self.dockerState = .unknown
+            self.probeModel()
+            self.probeLlamacpp()
+            self.probeLitellm()
+            self.probeDocker()
+        }
+    }
+
+    @objc private func startWarp() {
+        warpState = .starting
+        refresh()
+        run(script: "scripts/start-cloulflare.sh", arguments: [], log: "warp") { [weak self] _ in
+            guard let self else { return }
+            self.warpState = .unknown
+            self.probeWarp()
+        }
+    }
+
+    @objc private func stopWarp() {
+        warpState = .stopping
+        refresh()
+        run(script: "scripts/stop-cloulflare.sh", arguments: [], log: "warp") { [weak self] _ in
+            guard let self else { return }
+            self.warpState = .unknown
+            self.probeWarp()
+        }
+    }
+
     @objc private func openLiteLLMUI() {
         guard let url = URL(string: "http://127.0.0.1:\(litellmPort)/ui") else { return }
         NSWorkspace.shared.open(url)
@@ -538,6 +756,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openChatUI() {
         guard let url = URL(string: "http://127.0.0.1:\(modelPort)") else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    @objc private func openLlamacppUI() {
+        guard let url = URL(string: "http://127.0.0.1:\(llamacppPort)") else { return }
         NSWorkspace.shared.open(url)
     }
 
@@ -567,7 +790,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         env["PATH"] = searchPath + ":" + (env["PATH"] ?? "")
 
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.executableURL = URL(fileURLWithPath: script.hasSuffix(".zsh") ? "/bin/zsh" : "/bin/bash")
         process.arguments = [path] + arguments
         process.currentDirectoryURL = repoRoot
         process.environment = env
@@ -614,7 +837,7 @@ private func writeTo(_ handle: FileHandle, _ text: String) {
 private enum Headless {
     // A server that keeps running must not keep this command alive; docker.sh and
     // stop.sh finish on their own, so those are waited for and report a real status.
-    static let detached: Set<String> = ["model-start"]
+    static let detached: Set<String> = ["model-start", "llamacpp-start"]
 
     static let actions: [String: (script: String, arguments: [String], log: String)] = [
         "docker-start": ("scripts/docker.sh", ["start"], "docker"),
@@ -622,9 +845,14 @@ private enum Headless {
         "docker-restart": ("scripts/docker.sh", ["restart"], "docker"),
         "model-start": ("scripts/start-vllm.sh", [], "model"),
         "model-stop": ("scripts/stop.sh", [], "model"),
+        "llamacpp-start": ("scripts/start-th.sh", [], "llamacpp"),
+        "llamacpp-stop": ("scripts/stop-th.sh", [], "llamacpp"),
         "litellm-start": ("scripts/setup-litellm.sh", ["up"], "litellm"),
         "litellm-stop": ("scripts/setup-litellm.sh", ["down"], "litellm"),
         "litellm-restart": ("scripts/setup-litellm.sh", ["restart"], "litellm"),
+        "warp-start": ("scripts/start-cloulflare.sh", [], "warp"),
+        "warp-stop": ("scripts/stop-cloulflare.sh", [], "warp"),
+        "stop-all": ("scripts/stop-all.sh", [], "stack"),
     ]
 
     static func execute(_ action: String) -> Int32 {
@@ -643,7 +871,7 @@ private enum Headless {
 
         let handle = makeLogHandle(step.log)
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.executableURL = URL(fileURLWithPath: step.script.hasSuffix(".zsh") ? "/bin/zsh" : "/bin/bash")
         process.arguments = [path] + step.arguments
         process.currentDirectoryURL = repoRoot
         process.environment = env

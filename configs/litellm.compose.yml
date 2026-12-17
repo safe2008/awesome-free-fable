@@ -1,7 +1,7 @@
 # Compose override for the LiteLLM Docker quickstart stack
 # (docker-compose.quickstart.yml from BerriAI/litellm). Used by
 # scripts/setup-litellm.sh; it mounts config.yaml and points the proxy at the
-# local vLLM (:8092) server on the host.
+# local llama.cpp (:8093) and vLLM (:8092) servers on the host.
 #
 # Lens: connected through the lens_default network created by litellm/lens.
 # Secrets live in lens-gateway.env (ignored by git, mode 600).
@@ -14,6 +14,8 @@ services:
     volumes:
       - ./config.yaml:/app/config.yaml:ro
     environment:
+      LLAMACPP_API_BASE: ${LLAMACPP_API_BASE:-http://host.docker.internal:8093/v1}
+      LLAMACPP_API_KEY: ${LLAMACPP_API_KEY:-none}
       VLLM_API_BASE: ${VLLM_API_BASE:-http://host.docker.internal:8092/v1}
       VLLM_API_KEY: ${VLLM_API_KEY:-none}
     extra_hosts:
