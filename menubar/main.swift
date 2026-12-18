@@ -2,6 +2,7 @@
 //   scripts/docker.sh         start / stop / restart Docker Desktop
 //   scripts/start-vllm.sh     start the model server on :8092 (scripts/stop.sh stops it)
 //   scripts/start-th.sh       start the llama.cpp (TH) server on :8093 (scripts/stop-th.sh stops it)
+//   scripts/start-litert.sh   start the LiteRT-LM server on :9379 (scripts/stop-litert.sh stops it)
 //   scripts/setup-litellm.sh  up / down / restart the LiteLLM gateway on :4000
 //   scripts/start-cloulflare.sh / stop-cloulflare.sh  connect / disconnect Cloudflare WARP
 //   scripts/stop-all.sh       stop both model servers, the gateway and Docker, then eject the drive
@@ -25,6 +26,9 @@ private let modelPort = 8092
 // qwen4-fable-llamacpp route behind the gateway.
 private let llamacppPort = 8093
 
+// The port scripts/start-litert.sh listens on (LITERT_PORT, default 9379).
+private let litertPort = 9379
+
 // The port the LiteLLM gateway binds: FABLE_LITELLM_PORT, else LITELLM_PORT from
 // litellm/.env (scripts/setup-litellm.sh writes it there), else 4000.
 private let litellmPort: Int = {
@@ -45,8 +49,10 @@ private let litellmPort: Int = {
 private let logDir = FileManager.default.homeDirectoryForCurrentUser
     .appendingPathComponent("Library/Logs/FableControl", isDirectory: true)
 
-// A login-agent app does not inherit the shell PATH, so add the places docker lives.
+// A login-agent app does not inherit the shell PATH, so add the places docker lives,
+// plus ~/.local/bin where "uv tool install litert-lm" puts litert-lm.
 private let searchPath = [
+    FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin").path,
     "/opt/homebrew/bin",
     "/usr/local/bin",
     "/Applications/Docker.app/Contents/Resources/bin",
@@ -82,6 +88,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // llama.cpp (TH) server
     private var llamacppState = ServiceState.unknown
 
+    // LiteRT-LM server
+    private var litertState = ServiceState.unknown
+
     // LiteLLM gateway
     private var litellmState = ServiceState.unknown
 
@@ -111,6 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         probeModel()
         probeLlamacpp()
+        probeLitert()
         probeDocker()
         probeWarp()
 
@@ -161,6 +171,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
 
+        add(id: "litertStatus", title: "LiteRT-LM server: …", action: nil)
+        add(id: "litertStart", title: "Start LiteRT-LM server", action: #selector(startLitert))
+        add(id: "litertStop", title: "Stop LiteRT-LM server", action: #selector(stopLitert))
+
+        menu.addItem(.separator())
+
         add(id: "litellmStatus", title: "LiteLLM gateway: …", action: nil)
         add(id: "litellmStart", title: "Start LiteLLM gateway", action: #selector(startLitellm))
         add(id: "litellmStop", title: "Stop LiteLLM gateway", action: #selector(stopLitellm))
@@ -195,6 +211,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refresh()
         probeModel()
         probeLlamacpp()
+        probeLitert()
         probeDocker()
         probeLitellm()
         probeWarp()
@@ -210,7 +227,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Window
 
     private func makeWindow() -> NSWindow {
-        let size = NSSize(width: 420, height: 556)
+        let size = NSSize(width: 420, height: 630)
         let new = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                            styleMask: [.titled, .closable],
                            backing: .buffered,
@@ -253,6 +270,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                buttons: [("llamacppStart", "Start", #selector(startLlamacpp)),
                          ("llamacppStop", "Stop", #selector(stopLlamacpp)),
                          ("llamacppOpen", "Open UI", #selector(openLlamacppUI))])
+
+        addRow(to: content, labelY: stack(18, gap: 6), buttonsY: stack(28, gap: 22),
+               statusID: "litertStatus",
+               buttons: [("litertStart", "Start", #selector(startLitert)),
+                         ("litertStop", "Stop", #selector(stopLitert))])
 
         // Four buttons, so narrower ones: 20 + 4*100 keeps the last edge at 412.
         addRow(to: content, labelY: stack(18, gap: 6), buttonsY: stack(28, gap: 22),
@@ -359,6 +381,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func litertTitle() -> String {
+        switch litertState {
+        case .running:  return "LiteRT-LM server: running on :\(litertPort)"
+        case .loading:  return "LiteRT-LM server: loading…"
+        case .starting: return "LiteRT-LM server: starting…"
+        case .stopping: return "LiteRT-LM server: stopping…"
+        case .unknown:  return "LiteRT-LM server: checking…"
+        case .stopped:  return "LiteRT-LM server: stopped"
+        }
+    }
+
     private func litellmTitle() -> String {
         switch litellmState {
         case .running:  return "LiteLLM gateway: running on :\(litellmPort)"
@@ -386,22 +419,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menuItems["dockerStatus"]?.title = dockerTitle()
         menuItems["modelStatus"]?.title = modelTitle()
         menuItems["llamacppStatus"]?.title = llamacppTitle()
+        menuItems["litertStatus"]?.title = litertTitle()
         menuItems["litellmStatus"]?.title = litellmTitle()
         menuItems["warpStatus"]?.title = warpTitle()
         windowLabels["dockerStatus"]?.stringValue = dockerTitle()
         windowLabels["modelStatus"]?.stringValue = modelTitle()
         windowLabels["llamacppStatus"]?.stringValue = llamacppTitle()
+        windowLabels["litertStatus"]?.stringValue = litertTitle()
         windowLabels["litellmStatus"]?.stringValue = litellmTitle()
         windowLabels["warpStatus"]?.stringValue = warpTitle()
 
         let dockerBusy = dockerState == .starting || dockerState == .stopping
         let modelBusy = modelState == .starting || modelState == .stopping
         let llamacppBusy = llamacppState == .starting || llamacppState == .stopping
+        let litertBusy = litertState == .starting || litertState == .stopping
         let litellmBusy = litellmState == .starting || litellmState == .stopping
         let warpBusy = warpState == .starting || warpState == .stopping
         let dockerUp = dockerState == .running
         let modelUp = modelState == .running || modelState == .loading
         let llamacppUp = llamacppState == .running || llamacppState == .loading
+        let litertUp = litertState == .running || litertState == .loading
         let litellmUp = litellmState == .running || litellmState == .loading
         let warpUp = warpState == .running
 
@@ -415,6 +452,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             "llamacppStart": !llamacppBusy && !llamacppUp,
             "llamacppStop": !llamacppBusy && llamacppUp,
             "llamacppOpen": llamacppUp,
+            "litertStart": !litertBusy && !litertUp,
+            "litertStop": !litertBusy && litertUp,
             // The gateway is a Docker stack: no daemon, nothing to start.
             "litellmStart": !litellmBusy && !litellmUp && dockerUp,
             "litellmStop": !litellmBusy && litellmUp,
@@ -441,7 +480,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             statusItem.button?.title = "Fable"
         }
-        statusItem.button?.toolTip = "\(dockerTitle())\n\(modelTitle())\n\(llamacppTitle())\n\(litellmTitle())\n\(warpTitle())"
+        statusItem.button?.toolTip = "\(dockerTitle())\n\(modelTitle())\n\(llamacppTitle())\n\(litertTitle())\n\(litellmTitle())\n\(warpTitle())"
     }
 
     // MARK: - Probing
@@ -450,6 +489,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         tickCount += 1
         probeModel()
         probeLlamacpp()
+        probeLitert()
         probeLitellm()
         if tickCount % 2 == 0 { probeDocker() }   // docker info costs a fork; every 6 s is enough
         if tickCount % 2 == 0 { probeWarp() }     // warp-cli status costs a fork too
@@ -489,6 +529,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.llamacppState = .loading
                 } else {
                     self.llamacppState = .stopped
+                }
+                self.refresh()
+            }
+        }.resume()
+    }
+
+    private func probeLitert() {
+        // litert-lm serve has no /health; /v1/models answers as soon as it listens.
+        guard let url = URL(string: "http://127.0.0.1:\(litertPort)/v1/models") else { return }
+        session.dataTask(with: url) { [weak self] _, response, _ in
+            let code = (response as? HTTPURLResponse)?.statusCode
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if self.litertState == .stopping { return }
+                // start-litert.sh runs in the foreground, so its script only finishes
+                // when the server exits: let a good probe end "starting…".
+                if code == 200 {
+                    self.litertState = .running
+                } else if self.litertState != .starting {
+                    self.litertState = .stopped
                 }
                 self.refresh()
             }
@@ -679,6 +739,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    @objc private func startLitert() {
+        litertState = .starting
+        refresh()
+        run(script: "scripts/start-litert.sh", arguments: [], log: "litert") { [weak self] _ in
+            guard let self else { return }
+            // Runs when the server exits (or fails to start).
+            if self.litertState == .stopping { return }
+            self.litertState = .unknown
+            self.probeLitert()
+        }
+    }
+
+    @objc private func stopLitert() {
+        litertState = .stopping
+        refresh()
+        run(script: "scripts/stop-litert.sh", arguments: [], log: "litert") { [weak self] _ in
+            guard let self else { return }
+            self.litertState = .unknown
+            self.probeLitert()
+        }
+    }
+
     @objc private func startLitellm() {
         litellmState = .starting
         refresh()
@@ -837,7 +919,7 @@ private func writeTo(_ handle: FileHandle, _ text: String) {
 private enum Headless {
     // A server that keeps running must not keep this command alive; docker.sh and
     // stop.sh finish on their own, so those are waited for and report a real status.
-    static let detached: Set<String> = ["model-start", "llamacpp-start"]
+    static let detached: Set<String> = ["model-start", "llamacpp-start", "litert-start"]
 
     static let actions: [String: (script: String, arguments: [String], log: String)] = [
         "docker-start": ("scripts/docker.sh", ["start"], "docker"),
@@ -847,6 +929,8 @@ private enum Headless {
         "model-stop": ("scripts/stop.sh", [], "model"),
         "llamacpp-start": ("scripts/start-th.sh", [], "llamacpp"),
         "llamacpp-stop": ("scripts/stop-th.sh", [], "llamacpp"),
+        "litert-start": ("scripts/start-litert.sh", [], "litert"),
+        "litert-stop": ("scripts/stop-litert.sh", [], "litert"),
         "litellm-start": ("scripts/setup-litellm.sh", ["up"], "litellm"),
         "litellm-stop": ("scripts/setup-litellm.sh", ["down"], "litellm"),
         "litellm-restart": ("scripts/setup-litellm.sh", ["restart"], "litellm"),
