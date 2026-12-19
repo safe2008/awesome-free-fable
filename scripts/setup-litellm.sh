@@ -3,11 +3,14 @@
 # and route it to the local runtimes:
 #   qwen4-fable-llamacpp -> LLAMACPP_API_BASE (default http://host.docker.internal:8093/v1)
 #   qwen4-fable-vllm     -> VLLM_API_BASE     (default http://host.docker.internal:8092/v1)
+#   qwen4-fable-litert   -> LITERT_API_BASE   (default http://host.docker.internal:9379/v1)
 #
 #   bash scripts/setup-litellm.sh [up|status|logs|down|restart]   (default: up)
 #
 # Env: LITELLM_DIR (default <repo>/litellm), LITELLM_PORT (default 4000),
 #      LLAMACPP_API_BASE, LLAMACPP_API_KEY, VLLM_API_BASE, VLLM_API_KEY,
+#      LITERT_API_BASE, LITERT_API_KEY,
+#      LITERT_MODEL (LiteRT-LM model ID from "litert-lm list", default qwen4-q4),
 #      MODEL_CTX (context window advertised to clients; default CTX or 65536),
 #      MODEL_MAX_OUTPUT (reserved output tokens, default 8192)
 # Files in LITELLM_DIR: config.yaml, docker-compose.quickstart.yml,
@@ -47,6 +50,8 @@ mkdir -p "$DIR"
 MODEL_CTX="${MODEL_CTX:-${CTX:-65536}}"
 MODEL_MAX_OUTPUT="${MODEL_MAX_OUTPUT:-8192}"
 case "$MODEL_CTX$MODEL_MAX_OUTPUT" in *[!0-9]*|'') echo "MODEL_CTX and MODEL_MAX_OUTPUT must be numbers of tokens." >&2; exit 1 ;; esac
+LITERT_MODEL="${LITERT_MODEL:-qwen4-q4}"
+case "$LITERT_MODEL" in ''|*[!A-Za-z0-9._-]*) echo "LITERT_MODEL must be a model ID from \"litert-lm list\" (letters, digits, . _ -)." >&2; exit 1 ;; esac
 # The backend's single -c window holds input + output together, so advertise
 # max_input_tokens = MODEL_CTX - MODEL_MAX_OUTPUT. Clients then leave room to
 # generate instead of filling the window with the prompt and failing mid-stream.
@@ -57,7 +62,7 @@ if [ "$MODEL_MAX_INPUT" -le 0 ]; then
 fi
 # Fill in the context window so clients see the same limit the servers were started with.
 sed -e "s/__MODEL_CTX__/$MODEL_CTX/g" -e "s/__MODEL_MAX_OUTPUT__/$MODEL_MAX_OUTPUT/g" \
-  -e "s/__MODEL_MAX_INPUT__/$MODEL_MAX_INPUT/g" \
+  -e "s/__MODEL_MAX_INPUT__/$MODEL_MAX_INPUT/g" -e "s/__LITERT_MODEL__/$LITERT_MODEL/g" \
   "$ROOT/configs/litellm.yaml" > "$DIR/config.yaml"
 cp "$ROOT/configs/litellm.compose.yml" "$DIR/docker-compose.litellm.yml"
 if [ ! -f "$DIR/docker-compose.quickstart.yml" ]; then
@@ -79,6 +84,11 @@ if [ ! -f "$DIR/.env" ]; then
     printf 'VLLM_API_KEY=%s\n' "${VLLM_API_KEY:-none}"
   } > "$DIR/.env"
 fi
+# Add the LiteRT-LM keys to a .env written before LiteRT support.
+grep -q '^LITERT_API_BASE=' "$DIR/.env" || \
+  printf 'LITERT_API_BASE=%s\n' "${LITERT_API_BASE:-http://host.docker.internal:9379/v1}" >> "$DIR/.env"
+grep -q '^LITERT_API_KEY=' "$DIR/.env" || \
+  printf 'LITERT_API_KEY=%s\n' "${LITERT_API_KEY:-none}" >> "$DIR/.env"
 cd "$DIR"
 "${COMPOSE[@]}" up -d
 PORT="$(sed -n 's/^LITELLM_PORT=//p' .env | tail -1)"
@@ -88,6 +98,7 @@ echo "  Admin UI : http://127.0.0.1:${PORT:-4000}/ui  (username: admin, password
 echo "  API      : http://127.0.0.1:${PORT:-4000}/v1"
 echo "  Models   : qwen4-fable-llamacpp (start with: bash scripts/start-th.sh, :8093)"
 echo "             qwen4-fable-vllm     (start with: bash scripts/start-vllm.sh, :8092)"
+echo "             qwen4-fable-litert   (start with: bash scripts/start-litert.sh, :9379; model ${LITERT_MODEL})"
 echo "  Context  : the models advertise ${MODEL_CTX} tokens; start each server with the same CTX"
 echo "             (CTX=${MODEL_CTX} bash scripts/start-vllm.sh)"
 echo "  Logs     : bash scripts/setup-litellm.sh logs"
