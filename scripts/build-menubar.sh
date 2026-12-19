@@ -5,9 +5,10 @@
 #   bash scripts/build-menubar.sh --uninstall  remove the app and the login item
 #
 # The app has no Dock icon. It runs the same scripts you would run by hand
-# (scripts/docker.sh, scripts/start-vllm.sh, scripts/stop.sh,
-# scripts/setup-litellm.sh) and writes their output to
-# ~/Library/Logs/FableControl/.
+# (docker.sh, start-vllm.sh / stop.sh, start-th.sh / stop-th.sh,
+# start-litert.sh / stop-litert.sh, setup-litellm.sh,
+# start-cloulflare.sh / stop-cloulflare.sh, stop-all.sh) and writes their
+# output to ~/Library/Logs/FableControl/.
 # Env: FABLE_REPO (repo to point the app at, default the folder this script is in),
 #      FABLE_LITELLM_PORT (gateway port to probe, default LITELLM_PORT in litellm/.env)
 set -euo pipefail
@@ -23,7 +24,7 @@ AGENT="$HOME/Library/LaunchAgents/$BUNDLE_ID.plist"
 UID_NUM="$(id -u)"
 
 usage() {
-  sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit "${1:-1}"
 }
 

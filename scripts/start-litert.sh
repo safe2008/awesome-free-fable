@@ -25,6 +25,8 @@ fi
 PORT="${LITERT_PORT:-${PORT:-9379}}"
 HOST="${HOST:-127.0.0.1}"
 
+# "uv tool install" puts litert-lm in ~/.local/bin, which is not always on PATH.
+command -v litert-lm >/dev/null || PATH="$HOME/.local/bin:$PATH"
 command -v litert-lm >/dev/null || {
   echo "litert-lm not found. Install it: uv tool install litert-lm" >&2; exit 1; }
 
