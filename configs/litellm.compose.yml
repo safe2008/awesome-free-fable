@@ -18,6 +18,8 @@ services:
       LLAMACPP_API_KEY: ${LLAMACPP_API_KEY:-none}
       VLLM_API_BASE: ${VLLM_API_BASE:-http://host.docker.internal:8092/v1}
       VLLM_API_KEY: ${VLLM_API_KEY:-none}
+      MUSE_API_BASE: ${MUSE_API_BASE:-http://host.docker.internal:8094/v1}
+      MUSE_API_KEY: ${MUSE_API_KEY:-none}
       LITERT_API_BASE: ${LITERT_API_BASE:-http://host.docker.internal:9379/v1}
       LITERT_API_KEY: ${LITERT_API_KEY:-none}
     extra_hosts:

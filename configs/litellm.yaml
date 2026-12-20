@@ -25,6 +25,14 @@ model_list:
     model_info:
       max_input_tokens: __MODEL_MAX_INPUT__
       max_output_tokens: __MODEL_MAX_OUTPUT__
+  - model_name: muse-glimmer
+    litellm_params:
+      model: openai/muse-glimmer
+      api_base: os.environ/MUSE_API_BASE
+      api_key: os.environ/MUSE_API_KEY
+    model_info:
+      max_input_tokens: __MODEL_MAX_INPUT__
+      max_output_tokens: __MODEL_MAX_OUTPUT__
   - model_name: qwen4-fable-litert
     litellm_params:
       model: openai/__LITERT_MODEL__

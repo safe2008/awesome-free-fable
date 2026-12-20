@@ -25,8 +25,8 @@ if [ -z "${DRIVE:-}" ]; then
   esac
 fi
 
-echo "==> 1/4 model servers (llama.cpp + vLLM on :8091 :8092 :8093)"
-PORTS="${PORTS:-8091 8092 8093}" bash "$ROOT/scripts/stop.sh" || true
+echo "==> 1/4 model servers (llama.cpp + vLLM on :8091 :8092 :8093 :8094)"
+PORTS="${PORTS:-8091 8092 8093 8094}" bash "$ROOT/scripts/stop.sh" || true
 
 echo "==> 2/4 LiteLLM gateway"
 if docker info >/dev/null 2>&1; then

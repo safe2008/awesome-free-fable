@@ -4,6 +4,7 @@
 #   qwen4-fable-llamacpp -> LLAMACPP_API_BASE (default http://host.docker.internal:8093/v1)
 #   qwen4-fable-vllm     -> VLLM_API_BASE     (default http://host.docker.internal:8092/v1)
 #   qwen4-fable-litert   -> LITERT_API_BASE   (default http://host.docker.internal:9379/v1)
+#   muse-glimmer         -> MUSE_API_BASE   (default http://host.docker.internal:8094/v1)
 #
 #   bash scripts/setup-litellm.sh [up|status|logs|down|restart]   (default: up)
 #
@@ -89,6 +90,11 @@ grep -q '^LITERT_API_BASE=' "$DIR/.env" || \
   printf 'LITERT_API_BASE=%s\n' "${LITERT_API_BASE:-http://host.docker.internal:9379/v1}" >> "$DIR/.env"
 grep -q '^LITERT_API_KEY=' "$DIR/.env" || \
   printf 'LITERT_API_KEY=%s\n' "${LITERT_API_KEY:-none}" >> "$DIR/.env"
+# Add the Muse-Glimmer keys to a .env written before Muse support.
+grep -q '^MUSE_API_BASE=' "$DIR/.env" || \
+  printf 'MUSE_API_BASE=%s\n' "${MUSE_API_BASE:-http://host.docker.internal:8094/v1}" >> "$DIR/.env"
+grep -q '^MUSE_API_KEY=' "$DIR/.env" || \
+  printf 'MUSE_API_KEY=%s\n' "${MUSE_API_KEY:-none}" >> "$DIR/.env"
 cd "$DIR"
 "${COMPOSE[@]}" up -d
 PORT="$(sed -n 's/^LITELLM_PORT=//p' .env | tail -1)"
@@ -98,6 +104,7 @@ echo "  Admin UI : http://127.0.0.1:${PORT:-4000}/ui  (username: admin, password
 echo "  API      : http://127.0.0.1:${PORT:-4000}/v1"
 echo "  Models   : qwen4-fable-llamacpp (start with: bash scripts/start-th.sh, :8093)"
 echo "             qwen4-fable-vllm     (start with: bash scripts/start-vllm.sh, :8092)"
+echo "             muse-glimmer         (start with: bash scripts/start-muse.sh, :8094)"
 echo "             qwen4-fable-litert   (start with: bash scripts/start-litert.sh, :9379; model ${LITERT_MODEL})"
 echo "  Context  : the models advertise ${MODEL_CTX} tokens; start each server with the same CTX"
 echo "             (CTX=${MODEL_CTX} bash scripts/start-vllm.sh)"
