@@ -6,7 +6,7 @@
 #
 # The app has no Dock icon. It runs the same scripts you would run by hand
 # (docker.sh, start-vllm.sh / stop.sh, start-th.sh / stop-th.sh,
-# start-litert.sh / stop-litert.sh, setup-litellm.sh,
+# start-litert.sh / stop-litert.sh, start-muse.sh / stop-muse.sh, setup-litellm.sh,
 # start-cloulflare.sh / stop-cloulflare.sh, stop-all.sh) and writes their
 # output to ~/Library/Logs/FableControl/.
 # Env: FABLE_REPO (repo to point the app at, default the folder this script is in),

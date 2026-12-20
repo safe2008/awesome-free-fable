@@ -3,6 +3,7 @@
 //   scripts/start-vllm.sh     start the model server on :8092 (scripts/stop.sh stops it)
 //   scripts/start-th.sh       start the llama.cpp (TH) server on :8093 (scripts/stop-th.sh stops it)
 //   scripts/start-litert.sh   start the LiteRT-LM server on :9379 (scripts/stop-litert.sh stops it)
+//   scripts/start-muse.sh     start the Muse-Glimmer server on :8094 (scripts/stop-muse.sh stops it)
 //   scripts/setup-litellm.sh  up / down / restart the LiteLLM gateway on :4000
 //   scripts/start-cloulflare.sh / stop-cloulflare.sh  connect / disconnect Cloudflare WARP
 //   scripts/stop-all.sh       stop both model servers, the gateway and Docker, then eject the drive
@@ -28,6 +29,9 @@ private let llamacppPort = 8093
 
 // The port scripts/start-litert.sh listens on (LITERT_PORT, default 9379).
 private let litertPort = 9379
+
+// The port scripts/start-muse.sh listens on (MUSE_PORT, default 8094).
+private let musePort = 8094
 
 // The port the LiteLLM gateway binds: FABLE_LITELLM_PORT, else LITELLM_PORT from
 // litellm/.env (scripts/setup-litellm.sh writes it there), else 4000.
@@ -91,6 +95,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // LiteRT-LM server
     private var litertState = ServiceState.unknown
 
+    // Muse-Glimmer server
+    private var museState = ServiceState.unknown
+
     // LiteLLM gateway
     private var litellmState = ServiceState.unknown
 
@@ -121,6 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         probeModel()
         probeLlamacpp()
         probeLitert()
+        probeMuse()
         probeDocker()
         probeWarp()
 
@@ -177,6 +185,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
 
+        add(id: "museStatus", title: "Muse-Glimmer server: …", action: nil)
+        add(id: "museStart", title: "Start Muse-Glimmer server", action: #selector(startMuse))
+        add(id: "museStop", title: "Stop Muse-Glimmer server", action: #selector(stopMuse))
+
+        menu.addItem(.separator())
+
         add(id: "litellmStatus", title: "LiteLLM gateway: …", action: nil)
         add(id: "litellmStart", title: "Start LiteLLM gateway", action: #selector(startLitellm))
         add(id: "litellmStop", title: "Stop LiteLLM gateway", action: #selector(stopLitellm))
@@ -212,6 +226,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         probeModel()
         probeLlamacpp()
         probeLitert()
+        probeMuse()
         probeDocker()
         probeLitellm()
         probeWarp()
@@ -227,7 +242,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Window
 
     private func makeWindow() -> NSWindow {
-        let size = NSSize(width: 420, height: 630)
+        let size = NSSize(width: 420, height: 704)
         let new = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                            styleMask: [.titled, .closable],
                            backing: .buffered,
@@ -275,6 +290,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                statusID: "litertStatus",
                buttons: [("litertStart", "Start", #selector(startLitert)),
                          ("litertStop", "Stop", #selector(stopLitert))])
+
+        addRow(to: content, labelY: stack(18, gap: 6), buttonsY: stack(28, gap: 22),
+               statusID: "museStatus",
+               buttons: [("museStart", "Start", #selector(startMuse)),
+                         ("museStop", "Stop", #selector(stopMuse))])
 
         // Four buttons, so narrower ones: 20 + 4*100 keeps the last edge at 412.
         addRow(to: content, labelY: stack(18, gap: 6), buttonsY: stack(28, gap: 22),
@@ -392,6 +412,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func museTitle() -> String {
+        switch museState {
+        case .running:  return "Muse-Glimmer server: running on :\(musePort)"
+        case .loading:  return "Muse-Glimmer server: loading…"
+        case .starting: return "Muse-Glimmer server: starting…"
+        case .stopping: return "Muse-Glimmer server: stopping…"
+        case .unknown:  return "Muse-Glimmer server: checking…"
+        case .stopped:  return "Muse-Glimmer server: stopped"
+        }
+    }
+
     private func litellmTitle() -> String {
         switch litellmState {
         case .running:  return "LiteLLM gateway: running on :\(litellmPort)"
@@ -420,12 +451,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menuItems["modelStatus"]?.title = modelTitle()
         menuItems["llamacppStatus"]?.title = llamacppTitle()
         menuItems["litertStatus"]?.title = litertTitle()
+        menuItems["museStatus"]?.title = museTitle()
         menuItems["litellmStatus"]?.title = litellmTitle()
         menuItems["warpStatus"]?.title = warpTitle()
         windowLabels["dockerStatus"]?.stringValue = dockerTitle()
         windowLabels["modelStatus"]?.stringValue = modelTitle()
         windowLabels["llamacppStatus"]?.stringValue = llamacppTitle()
         windowLabels["litertStatus"]?.stringValue = litertTitle()
+        windowLabels["museStatus"]?.stringValue = museTitle()
         windowLabels["litellmStatus"]?.stringValue = litellmTitle()
         windowLabels["warpStatus"]?.stringValue = warpTitle()
 
@@ -433,12 +466,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let modelBusy = modelState == .starting || modelState == .stopping
         let llamacppBusy = llamacppState == .starting || llamacppState == .stopping
         let litertBusy = litertState == .starting || litertState == .stopping
+        let museBusy = museState == .starting || museState == .stopping
         let litellmBusy = litellmState == .starting || litellmState == .stopping
         let warpBusy = warpState == .starting || warpState == .stopping
         let dockerUp = dockerState == .running
         let modelUp = modelState == .running || modelState == .loading
         let llamacppUp = llamacppState == .running || llamacppState == .loading
         let litertUp = litertState == .running || litertState == .loading
+        let museUp = museState == .running || museState == .loading
         let litellmUp = litellmState == .running || litellmState == .loading
         let warpUp = warpState == .running
 
@@ -454,6 +489,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             "llamacppOpen": llamacppUp,
             "litertStart": !litertBusy && !litertUp,
             "litertStop": !litertBusy && litertUp,
+            "museStart": !museBusy && !museUp,
+            "museStop": !museBusy && museUp,
             // The gateway is a Docker stack: no daemon, nothing to start.
             "litellmStart": !litellmBusy && !litellmUp && dockerUp,
             "litellmStop": !litellmBusy && litellmUp,
@@ -480,7 +517,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             statusItem.button?.title = "Fable"
         }
-        statusItem.button?.toolTip = "\(dockerTitle())\n\(modelTitle())\n\(llamacppTitle())\n\(litertTitle())\n\(litellmTitle())\n\(warpTitle())"
+        statusItem.button?.toolTip = "\(dockerTitle())\n\(modelTitle())\n\(llamacppTitle())\n\(litertTitle())\n\(museTitle())\n\(litellmTitle())\n\(warpTitle())"
     }
 
     // MARK: - Probing
@@ -490,6 +527,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         probeModel()
         probeLlamacpp()
         probeLitert()
+        probeMuse()
         probeLitellm()
         if tickCount % 2 == 0 { probeDocker() }   // docker info costs a fork; every 6 s is enough
         if tickCount % 2 == 0 { probeWarp() }     // warp-cli status costs a fork too
@@ -549,6 +587,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.litertState = .running
                 } else if self.litertState != .starting {
                     self.litertState = .stopped
+                }
+                self.refresh()
+            }
+        }.resume()
+    }
+
+    private func probeMuse() {
+        // llama-server answers /v1/models with 200 once the model is loaded.
+        guard let url = URL(string: "http://127.0.0.1:\(musePort)/v1/models") else { return }
+        session.dataTask(with: url) { [weak self] _, response, _ in
+            let code = (response as? HTTPURLResponse)?.statusCode
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if self.museState == .stopping { return }
+                // start-muse.sh runs in the foreground, so its script only finishes
+                // when the server exits: let a good probe end "starting…".
+                if code == 200 {
+                    self.museState = .running
+                } else if self.museState != .starting {
+                    self.museState = .stopped
                 }
                 self.refresh()
             }
@@ -761,6 +819,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    @objc private func startMuse() {
+        museState = .starting
+        refresh()
+        run(script: "scripts/start-muse.sh", arguments: [], log: "muse") { [weak self] _ in
+            guard let self else { return }
+            // Runs when the server exits (or fails to start).
+            if self.museState == .stopping { return }
+            self.museState = .unknown
+            self.probeMuse()
+        }
+    }
+
+    @objc private func stopMuse() {
+        museState = .stopping
+        refresh()
+        run(script: "scripts/stop-muse.sh", arguments: [], log: "muse") { [weak self] _ in
+            guard let self else { return }
+            self.museState = .unknown
+            self.probeMuse()
+        }
+    }
+
     @objc private func startLitellm() {
         litellmState = .starting
         refresh()
@@ -919,7 +999,7 @@ private func writeTo(_ handle: FileHandle, _ text: String) {
 private enum Headless {
     // A server that keeps running must not keep this command alive; docker.sh and
     // stop.sh finish on their own, so those are waited for and report a real status.
-    static let detached: Set<String> = ["model-start", "llamacpp-start", "litert-start"]
+    static let detached: Set<String> = ["model-start", "llamacpp-start", "litert-start", "muse-start"]
 
     static let actions: [String: (script: String, arguments: [String], log: String)] = [
         "docker-start": ("scripts/docker.sh", ["start"], "docker"),
@@ -931,6 +1011,8 @@ private enum Headless {
         "llamacpp-stop": ("scripts/stop-th.sh", [], "llamacpp"),
         "litert-start": ("scripts/start-litert.sh", [], "litert"),
         "litert-stop": ("scripts/stop-litert.sh", [], "litert"),
+        "muse-start": ("scripts/start-muse.sh", [], "muse"),
+        "muse-stop": ("scripts/stop-muse.sh", [], "muse"),
         "litellm-start": ("scripts/setup-litellm.sh", ["up"], "litellm"),
         "litellm-stop": ("scripts/setup-litellm.sh", ["down"], "litellm"),
         "litellm-restart": ("scripts/setup-litellm.sh", ["restart"], "litellm"),
