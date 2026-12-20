@@ -4,7 +4,8 @@
 #   e.g. bash scripts/start.sh Q4_K_M q8 --n-cpu-moe 8
 # Env: CTX (context window, default 65536; raise it for long chats and keep
 #      MODEL_CTX in step), PORT (default 8091), MODELS_DIR (default models, or
-#      MODELS_DIR from the repo's .env file)
+#      MODELS_DIR from the repo's .env file), MTP (set MTP=0 to turn off
+#      draft-mtp speculative decoding; it needs a GGUF with MTP heads)
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [ -f "$ROOT/.env" ]; then
@@ -42,14 +43,21 @@ esac
 for f in "$MODEL" "$PLE"; do [ -f "$f" ] || { echo "Missing $f. Run: bash scripts/download.sh $QUANT $ENGRAM" >&2; exit 1; }; done
 command -v llama-server >/dev/null || { echo "llama-server not found. Install llama.cpp (README, Step 1)." >&2; exit 1; }
 
+SPEC=()
+[ "${MTP:-1}" = "0" ] || SPEC=(--spec-type draft-mtp --spec-draft-n-max 3)
+
 exec llama-server \
   -m "$MODEL" \
   --ple "$PLE" \
   -ot per_layer_token_embd=CPU \
   --alias qwen4-fable \
   -c "$CTX" \
-  -ngl 999 \
+  -np 1 \
+  -ngl 999 --split-mode layer \
+  -fa on \
   --jinja \
   --cache-type-k q8_0 --cache-type-v q8_0 \
+  --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0 \
+  ${SPEC[@]+"${SPEC[@]}"} \
   --host 127.0.0.1 --port "${PORT:-8091}" \
   "$@"
