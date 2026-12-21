@@ -1,4 +1,4 @@
-// Fable Control — menu bar app plus a small window for the local stack:
+// AI Control — menu bar app plus a small window for the local stack:
 //   scripts/docker.sh         start / stop / restart Docker Desktop
 //   scripts/start-vllm.sh     start the model server on :8092 (scripts/stop.sh stops it)
 //   scripts/start-th.sh       start the llama.cpp (TH) server on :8093 (scripts/stop-th.sh stops it)
@@ -16,9 +16,12 @@
 import AppKit
 
 // Where the app finds the scripts. scripts/build-menubar.sh writes the repo path
-// into RepoPath.swift at build time; FABLE_REPO overrides it at run time.
+// into RepoPath.swift at build time; AICONTROL_REPO (or legacy FABLE_REPO)
+// overrides it at run time.
 private let repoRoot = URL(fileURLWithPath:
-    ProcessInfo.processInfo.environment["FABLE_REPO"] ?? repoRootDefault)
+    ProcessInfo.processInfo.environment["AICONTROL_REPO"]
+        ?? ProcessInfo.processInfo.environment["FABLE_REPO"]
+        ?? repoRootDefault)
 
 // The port scripts/start-vllm.sh listens on (PORT, default 8092).
 private let modelPort = 8092
@@ -33,10 +36,12 @@ private let litertPort = 9379
 // The port scripts/start-muse.sh listens on (MUSE_PORT, default 8094).
 private let musePort = 8094
 
-// The port the LiteLLM gateway binds: FABLE_LITELLM_PORT, else LITELLM_PORT from
-// litellm/.env (scripts/setup-litellm.sh writes it there), else 4000.
+// The port the LiteLLM gateway binds: AICONTROL_LITELLM_PORT (or legacy
+// FABLE_LITELLM_PORT), else LITELLM_PORT from litellm/.env
+// (scripts/setup-litellm.sh writes it there), else 4000.
 private let litellmPort: Int = {
-    if let raw = ProcessInfo.processInfo.environment["FABLE_LITELLM_PORT"], let port = Int(raw) {
+    if let raw = ProcessInfo.processInfo.environment["AICONTROL_LITELLM_PORT"]
+        ?? ProcessInfo.processInfo.environment["FABLE_LITELLM_PORT"], let port = Int(raw) {
         return port
     }
     let env = repoRoot.appendingPathComponent("litellm/.env")
@@ -51,7 +56,7 @@ private let litellmPort: Int = {
 }()
 
 private let logDir = FileManager.default.homeDirectoryForCurrentUser
-    .appendingPathComponent("Library/Logs/FableControl", isDirectory: true)
+    .appendingPathComponent("Library/Logs/AIControl", isDirectory: true)
 
 // A login-agent app does not inherit the shell PATH, so add the places docker lives,
 // plus ~/.local/bin where "uv tool install litert-lm" puts litert-lm.
@@ -122,7 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         try? FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
         buildMenu()
         statusItem.menu = menu
-        statusItem.button?.toolTip = "Fable Control — Docker Desktop and the model server"
+        statusItem.button?.toolTip = "AI Control — Docker Desktop and the model server"
         refresh()
 
         probeModel()
@@ -211,7 +216,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         add(id: "panel", title: "Open control panel…", action: #selector(showPanel))
         add(id: "logs", title: "Open logs", action: #selector(openLogs))
-        add(id: "quit", title: "Quit Fable Control", action: #selector(quit), shortcut: "q")
+        add(id: "quit", title: "Quit AI Control", action: #selector(quit), shortcut: "q")
     }
 
     private func add(id: String, title: String, action: Selector?, shortcut: String = "") {
@@ -247,7 +252,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                            styleMask: [.titled, .closable],
                            backing: .buffered,
                            defer: false)
-        new.title = "Fable Control"
+        new.title = "AI Control"
         new.isReleasedWhenClosed = false
         new.center()
 
@@ -515,7 +520,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             image.isTemplate = true
             statusItem.button?.image = image
         } else {
-            statusItem.button?.title = "Fable"
+            statusItem.button?.title = "AI Control"
         }
         statusItem.button?.toolTip = "\(dockerTitle())\n\(modelTitle())\n\(llamacppTitle())\n\(litertTitle())\n\(museTitle())\n\(litellmTitle())\n\(warpTitle())"
     }
@@ -995,7 +1000,7 @@ private func writeTo(_ handle: FileHandle, _ text: String) {
 }
 
 // Headless mode, so the same commands can be used from Shortcuts.app, Automator or
-// a shell alias:  "Fable Control.app/Contents/MacOS/FableControl" --run model-start
+// a shell alias:  "AI Control.app/Contents/MacOS/AIControl" --run model-start
 private enum Headless {
     // A server that keeps running must not keep this command alive; docker.sh and
     // stop.sh finish on their own, so those are waited for and report a real status.
