@@ -31,9 +31,14 @@
 #                       Default: /Volumes/LLM_DRIVE/ollama_models
 #   SETUP_OLLAMA_ENV  - "1" (default) writes & loads the Ollama tuning LaunchAgent;
 #                       "0" to skip it.
+#   LENS              - "1" (default) connects the gateway to the running LiteLLM
+#                       Lens stack (traces in http://127.0.0.1:4318/ui); "0" to skip.
+#   LENS_GATEWAY_ENV  - Lens gateway env to reuse.
+#                       Default: <repo>/litellm/lens-gateway.env
+#   LENS_NETWORK      - Docker network of the Lens stack. Default: lens_default
 #
 # Files in AI_CONTROL_DIR: config.yaml, docker-compose.quickstart.yml,
-# docker-compose.ai-control.yml, .env (random master/salt/postgres keys; keep .env).
+# docker-compose.ai-control.yml, lens-gateway.env (copy of the Lens env), .env (random master/salt/postgres keys; keep .env).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [ -f "$ROOT/.env" ]; then
@@ -61,6 +66,9 @@ FABLE_MODEL="${FABLE_MODEL:-mannix/qwen4-27b-a3b-coder:latest}"
 NUM_CTX="${NUM_CTX:-${MODEL_CTX:-${CTX:-32768}}}"
 OLLAMA_MODELS_DIR="${OLLAMA_MODELS_DIR:-/Volumes/LLM_DRIVE/ollama_models}"
 SETUP_OLLAMA_ENV="${SETUP_OLLAMA_ENV:-1}"
+LENS="${LENS:-1}"
+LENS_GATEWAY_ENV="${LENS_GATEWAY_ENV:-$ROOT/litellm/lens-gateway.env}"
+LENS_NETWORK="${LENS_NETWORK:-lens_default}"
 # Pin the LiteLLM image by tag + digest (digest is the multi-arch index for this
 # tag). This release supports auto_router. To bump: docker buildx imagetools
 # inspect docker.litellm.ai/berriai/litellm:<tag>  and copy the Digest.
@@ -243,6 +251,32 @@ services:
       - "host.docker.internal:host-gateway"
 EOF
 
+# LiteLLM Lens (tracing UI): reuse the Lens stack that litellm/lens already runs
+# for the Fable gateway. Copy its gateway env (mode 600) and join its network.
+# Skipped, with a note, when Lens is off or not running.
+LENS_ON=0
+if [ "$LENS" = "1" ]; then
+  if [ ! -f "$LENS_GATEWAY_ENV" ]; then
+    echo "[WARN] Lens env not found: $LENS_GATEWAY_ENV (set up Lens for the Fable gateway first, or set LENS_GATEWAY_ENV). Skipping Lens."
+  elif ! docker network inspect "$LENS_NETWORK" >/dev/null 2>&1; then
+    echo "[WARN] Docker network '$LENS_NETWORK' not found: start Lens first (cd litellm/lens && docker compose up -d). Skipping Lens."
+  else
+    LENS_ON=1
+    ( umask 077; cp "$LENS_GATEWAY_ENV" "$DIR/lens-gateway.env" )
+    chmod 600 "$DIR/lens-gateway.env"
+    cat >> "$DIR/docker-compose.ai-control.yml" <<EOF
+    env_file:
+      - lens-gateway.env
+    networks: [default, lens]
+
+networks:
+  lens:
+    name: ${LENS_NETWORK}
+    external: true
+EOF
+  fi
+fi
+
 if [ ! -f "$DIR/docker-compose.quickstart.yml" ]; then
   command -v curl >/dev/null || { echo "curl not found." >&2; exit 1; }
   curl -fsSL "$QUICKSTART_URL" -o "$DIR/docker-compose.quickstart.yml"
@@ -270,6 +304,9 @@ echo "  API      : http://127.0.0.1:${PORT:-4100}/v1"
 echo "  Endpoint : set your agent's model to  auto-agent"
 echo "  Router   : ${FAST_MODEL}  (fast)  ->  ${DEEP_MODEL}  (deep)"
 echo "  Ollama   : reached at ${OLLAMA_API_BASE}; keep Ollama running on the host"
+if [ "$LENS_ON" = "1" ]; then
+  echo "  Lens     : connected to the shared Lens stack (traces: http://127.0.0.1:4318/ui)"
+fi
 echo "  Logs     : bash scripts/setup-ai-control.sh logs"
 echo
 echo "Point an agent at AI Control:"
