@@ -242,7 +242,15 @@ cat > "$DIR/docker-compose.ai-control.yml" <<EOF
 services:
   litellm:
     image: ${LITELLM_IMAGE}
-    command: ["--config", "/app/config.yaml"]
+    # Listen on LITELLM_PORT inside the container too, so other containers on the
+    # Lens network reach this gateway at http://litellm:${LITELLM_PORT} (Lens
+    # model gateway URL), not only the host at 127.0.0.1:${LITELLM_PORT}.
+    # One worker: this is a single-user local gateway, so no Redis is needed. With
+    # several workers, rate limits, budgets and cache state are per worker and the
+    # Admin UI warns "No Redis configured".
+    command: ["--config", "/app/config.yaml", "--port", "${LITELLM_PORT}", "--num_workers", "1"]
+    ports: !override
+      - "\${LITELLM_BIND:-}\${LITELLM_PORT:-${LITELLM_PORT}}:${LITELLM_PORT}"
     volumes:
       - ./config.yaml:/app/config.yaml:ro
     environment:
