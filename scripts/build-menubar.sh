@@ -7,6 +7,7 @@
 # The app has no Dock icon. It runs the same scripts you would run by hand
 # (docker.sh, start-vllm.sh / stop.sh, start-th.sh / stop-th.sh,
 # start-litert.sh / stop-litert.sh, start-muse.sh / stop-muse.sh, setup-litellm.sh,
+# setup-ai-control.sh,
 # start-cloulflare.sh / stop-cloulflare.sh, stop-all.sh) and writes their
 # output to ~/Library/Logs/AIControl/.
 # Env: AICONTROL_REPO (repo to point the app at, default the folder this script is in;
@@ -41,7 +42,7 @@ remove_old() {
 }
 
 usage() {
-  sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit "${1:-1}"
 }
 
