@@ -1,10 +1,11 @@
-// Fable Control — menu bar app plus a small window for the local stack:
+// AI Control — menu bar app plus a small window for the local stack:
 //   scripts/docker.sh         start / stop / restart Docker Desktop
 //   scripts/start-vllm.sh     start the model server on :8092 (scripts/stop.sh stops it)
 //   scripts/start-th.sh       start the llama.cpp (TH) server on :8093 (scripts/stop-th.sh stops it)
 //   scripts/start-litert.sh   start the LiteRT-LM server on :9379 (scripts/stop-litert.sh stops it)
 //   scripts/start-muse.sh     start the Muse-Glimmer server on :8094 (scripts/stop-muse.sh stops it)
 //   scripts/setup-litellm.sh  up / down / restart the LiteLLM gateway on :4000
+//   scripts/setup-ai-control.sh  up / down / restart the AI Control (Ollama) gateway on :4100
 //   scripts/start-cloulflare.sh / stop-cloulflare.sh  connect / disconnect Cloudflare WARP
 //   scripts/stop-all.sh       stop both model servers, the gateway and Docker, then eject the drive
 //
@@ -16,9 +17,12 @@
 import AppKit
 
 // Where the app finds the scripts. scripts/build-menubar.sh writes the repo path
-// into RepoPath.swift at build time; FABLE_REPO overrides it at run time.
+// into RepoPath.swift at build time; AICONTROL_REPO (or legacy FABLE_REPO)
+// overrides it at run time.
 private let repoRoot = URL(fileURLWithPath:
-    ProcessInfo.processInfo.environment["FABLE_REPO"] ?? repoRootDefault)
+    ProcessInfo.processInfo.environment["AICONTROL_REPO"]
+        ?? ProcessInfo.processInfo.environment["FABLE_REPO"]
+        ?? repoRootDefault)
 
 // The port scripts/start-vllm.sh listens on (PORT, default 8092).
 private let modelPort = 8092
@@ -33,10 +37,12 @@ private let litertPort = 9379
 // The port scripts/start-muse.sh listens on (MUSE_PORT, default 8094).
 private let musePort = 8094
 
-// The port the LiteLLM gateway binds: FABLE_LITELLM_PORT, else LITELLM_PORT from
-// litellm/.env (scripts/setup-litellm.sh writes it there), else 4000.
+// The port the LiteLLM gateway binds: AICONTROL_LITELLM_PORT (or legacy
+// FABLE_LITELLM_PORT), else LITELLM_PORT from litellm/.env
+// (scripts/setup-litellm.sh writes it there), else 4000.
 private let litellmPort: Int = {
-    if let raw = ProcessInfo.processInfo.environment["FABLE_LITELLM_PORT"], let port = Int(raw) {
+    if let raw = ProcessInfo.processInfo.environment["AICONTROL_LITELLM_PORT"]
+        ?? ProcessInfo.processInfo.environment["FABLE_LITELLM_PORT"], let port = Int(raw) {
         return port
     }
     let env = repoRoot.appendingPathComponent("litellm/.env")
@@ -50,8 +56,22 @@ private let litellmPort: Int = {
     return 4000
 }()
 
+// The port the AI Control (Ollama) gateway binds: LITELLM_PORT from
+// ai-control/.env (scripts/setup-ai-control.sh writes it there), else 4100.
+private let aiControlPort: Int = {
+    let env = repoRoot.appendingPathComponent("ai-control/.env")
+    if let text = try? String(contentsOf: env, encoding: .utf8) {
+        for line in text.split(separator: "\n") where line.hasPrefix("LITELLM_PORT=") {
+            let value = line.dropFirst("LITELLM_PORT=".count)
+                .trimmingCharacters(in: .whitespaces)
+            if let port = Int(value) { return port }
+        }
+    }
+    return 4100
+}()
+
 private let logDir = FileManager.default.homeDirectoryForCurrentUser
-    .appendingPathComponent("Library/Logs/FableControl", isDirectory: true)
+    .appendingPathComponent("Library/Logs/AIControl", isDirectory: true)
 
 // A login-agent app does not inherit the shell PATH, so add the places docker lives,
 // plus ~/.local/bin where "uv tool install litert-lm" puts litert-lm.
@@ -101,6 +121,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // LiteLLM gateway
     private var litellmState = ServiceState.unknown
 
+    // AI Control (Ollama) gateway
+    private var aiControlState = ServiceState.unknown
+
     // Cloudflare WARP
     private var warpState = ServiceState.unknown
 
@@ -122,7 +145,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         try? FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
         buildMenu()
         statusItem.menu = menu
-        statusItem.button?.toolTip = "Fable Control — Docker Desktop and the model server"
+        statusItem.button?.toolTip = "AI Control — Docker Desktop and the model server"
         refresh()
 
         probeModel()
@@ -199,6 +222,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
 
+        add(id: "aiControlStatus", title: "AI Control gateway: …", action: nil)
+        add(id: "aiControlStart", title: "Start AI Control gateway", action: #selector(startAIControl))
+        add(id: "aiControlStop", title: "Stop AI Control gateway", action: #selector(stopAIControl))
+        add(id: "aiControlRestart", title: "Restart AI Control gateway", action: #selector(restartAIControl))
+        add(id: "aiControlOpen", title: "Open AI Control admin UI", action: #selector(openAIControlUI))
+
+        menu.addItem(.separator())
+
         add(id: "warpStatus", title: "Cloudflare WARP: …", action: nil)
         add(id: "warpStart", title: "Start Cloudflare WARP", action: #selector(startWarp))
         add(id: "warpStop", title: "Stop Cloudflare WARP", action: #selector(stopWarp))
@@ -211,7 +242,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         add(id: "panel", title: "Open control panel…", action: #selector(showPanel))
         add(id: "logs", title: "Open logs", action: #selector(openLogs))
-        add(id: "quit", title: "Quit Fable Control", action: #selector(quit), shortcut: "q")
+        add(id: "quit", title: "Quit AI Control", action: #selector(quit), shortcut: "q")
     }
 
     private func add(id: String, title: String, action: Selector?, shortcut: String = "") {
@@ -229,6 +260,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         probeMuse()
         probeDocker()
         probeLitellm()
+        probeAIControl()
         probeWarp()
     }
 
@@ -242,12 +274,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Window
 
     private func makeWindow() -> NSWindow {
-        let size = NSSize(width: 420, height: 704)
+        let size = NSSize(width: 420, height: 778)
         let new = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                            styleMask: [.titled, .closable],
                            backing: .buffered,
                            defer: false)
-        new.title = "Fable Control"
+        new.title = "AI Control"
         new.isReleasedWhenClosed = false
         new.center()
 
@@ -306,12 +338,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                          ("litellmOpen", "Admin", #selector(openLiteLLMUI))])
 
         addRow(to: content, labelY: stack(18, gap: 6), buttonsY: stack(28, gap: 22),
+               statusID: "aiControlStatus",
+               buttonWidth: 92, buttonStep: 100,
+               buttons: [("aiControlStart", "Start", #selector(startAIControl)),
+                         ("aiControlStop", "Stop", #selector(stopAIControl)),
+                         ("aiControlRestart", "Restart", #selector(restartAIControl)),
+                         ("aiControlOpen", "Admin", #selector(openAIControlUI))])
+
+        addRow(to: content, labelY: stack(18, gap: 6), buttonsY: stack(28, gap: 22),
                statusID: "warpStatus",
                buttons: [("warpStart", "Start", #selector(startWarp)),
                          ("warpStop", "Stop", #selector(stopWarp))])
 
         let hint = NSTextField(wrappingLabelWithString:
-            "LiteLLM runs in Docker, so it can only start while Docker Desktop is "
+            "LiteLLM and AI Control run in Docker, so they only start while Docker Desktop is "
             + "running. The ⚡ icon can be hidden when the menu bar is full (look for « "
             + "on the right); ⌘-drag it to keep it visible.")
         hint.font = .systemFont(ofSize: 11)
@@ -434,6 +474,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func aiControlTitle() -> String {
+        switch aiControlState {
+        case .running:  return "AI Control gateway: running on :\(aiControlPort)"
+        case .loading:  return "AI Control gateway: starting containers…"
+        case .starting: return "AI Control gateway: starting…"
+        case .stopping: return "AI Control gateway: stopping…"
+        case .unknown:  return "AI Control gateway: checking…"
+        case .stopped:  return "AI Control gateway: stopped"
+        }
+    }
+
     private func warpTitle() -> String {
         switch warpState {
         case .running:          return "Cloudflare WARP: connected"
@@ -453,6 +504,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menuItems["litertStatus"]?.title = litertTitle()
         menuItems["museStatus"]?.title = museTitle()
         menuItems["litellmStatus"]?.title = litellmTitle()
+        menuItems["aiControlStatus"]?.title = aiControlTitle()
         menuItems["warpStatus"]?.title = warpTitle()
         windowLabels["dockerStatus"]?.stringValue = dockerTitle()
         windowLabels["modelStatus"]?.stringValue = modelTitle()
@@ -460,6 +512,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         windowLabels["litertStatus"]?.stringValue = litertTitle()
         windowLabels["museStatus"]?.stringValue = museTitle()
         windowLabels["litellmStatus"]?.stringValue = litellmTitle()
+        windowLabels["aiControlStatus"]?.stringValue = aiControlTitle()
         windowLabels["warpStatus"]?.stringValue = warpTitle()
 
         let dockerBusy = dockerState == .starting || dockerState == .stopping
@@ -468,6 +521,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let litertBusy = litertState == .starting || litertState == .stopping
         let museBusy = museState == .starting || museState == .stopping
         let litellmBusy = litellmState == .starting || litellmState == .stopping
+        let aiControlBusy = aiControlState == .starting || aiControlState == .stopping
         let warpBusy = warpState == .starting || warpState == .stopping
         let dockerUp = dockerState == .running
         let modelUp = modelState == .running || modelState == .loading
@@ -475,6 +529,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let litertUp = litertState == .running || litertState == .loading
         let museUp = museState == .running || museState == .loading
         let litellmUp = litellmState == .running || litellmState == .loading
+        let aiControlUp = aiControlState == .running || aiControlState == .loading
         let warpUp = warpState == .running
 
         let enabled: [String: Bool] = [
@@ -496,6 +551,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             "litellmStop": !litellmBusy && litellmUp,
             "litellmRestart": !litellmBusy && litellmUp,
             "litellmOpen": litellmUp,
+            "aiControlStart": !aiControlBusy && !aiControlUp && dockerUp,
+            "aiControlStop": !aiControlBusy && aiControlUp,
+            "aiControlRestart": !aiControlBusy && aiControlUp,
+            "aiControlOpen": aiControlUp,
             "warpStart": !warpBusy && !warpUp,
             "warpStop": !warpBusy && warpUp,
         ]
@@ -515,9 +574,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             image.isTemplate = true
             statusItem.button?.image = image
         } else {
-            statusItem.button?.title = "Fable"
+            statusItem.button?.title = "AI Control"
         }
-        statusItem.button?.toolTip = "\(dockerTitle())\n\(modelTitle())\n\(llamacppTitle())\n\(litertTitle())\n\(museTitle())\n\(litellmTitle())\n\(warpTitle())"
+        statusItem.button?.toolTip = "\(dockerTitle())\n\(modelTitle())\n\(llamacppTitle())\n\(litertTitle())\n\(museTitle())\n\(litellmTitle())\n\(aiControlTitle())\n\(warpTitle())"
     }
 
     // MARK: - Probing
@@ -529,6 +588,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         probeLitert()
         probeMuse()
         probeLitellm()
+        probeAIControl()
         if tickCount % 2 == 0 { probeDocker() }   // docker info costs a fork; every 6 s is enough
         if tickCount % 2 == 0 { probeWarp() }     // warp-cli status costs a fork too
     }
@@ -627,6 +687,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.litellmState = .loading
                 } else {
                     self.litellmState = .stopped
+                }
+                self.refresh()
+            }
+        }.resume()
+    }
+
+    private func probeAIControl() {
+        // Same LiteLLM image, so the same unauthenticated liveliness endpoint.
+        guard let url = URL(string: "http://127.0.0.1:\(aiControlPort)/health/liveliness") else { return }
+        session.dataTask(with: url) { [weak self] _, response, _ in
+            let code = (response as? HTTPURLResponse)?.statusCode
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if self.aiControlState == .starting || self.aiControlState == .stopping { return }
+                if code == 200 {
+                    self.aiControlState = .running
+                } else if code == 503 {
+                    self.aiControlState = .loading
+                } else {
+                    self.aiControlState = .stopped
                 }
                 self.refresh()
             }
@@ -871,6 +951,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    @objc private func startAIControl() {
+        aiControlState = .starting
+        refresh()
+        run(script: "scripts/setup-ai-control.sh", arguments: ["up"], log: "ai-control") { [weak self] _ in
+            guard let self else { return }
+            self.aiControlState = .unknown
+            self.probeAIControl()
+        }
+    }
+
+    @objc private func stopAIControl() {
+        aiControlState = .stopping
+        refresh()
+        run(script: "scripts/setup-ai-control.sh", arguments: ["down"], log: "ai-control") { [weak self] _ in
+            guard let self else { return }
+            self.aiControlState = .unknown
+            self.probeAIControl()
+        }
+    }
+
+    @objc private func restartAIControl() {
+        aiControlState = .stopping
+        refresh()
+        run(script: "scripts/setup-ai-control.sh", arguments: ["restart"], log: "ai-control") { [weak self] _ in
+            guard let self else { return }
+            self.aiControlState = .unknown
+            self.probeAIControl()
+        }
+    }
+
     @objc private func stopAll() {
         // Stop both model servers, the gateway and Docker, then eject the models drive.
         modelState = .stopping
@@ -913,6 +1023,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openLiteLLMUI() {
         guard let url = URL(string: "http://127.0.0.1:\(litellmPort)/ui") else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    @objc private func openAIControlUI() {
+        guard let url = URL(string: "http://127.0.0.1:\(aiControlPort)/ui") else { return }
         NSWorkspace.shared.open(url)
     }
 
@@ -995,7 +1110,7 @@ private func writeTo(_ handle: FileHandle, _ text: String) {
 }
 
 // Headless mode, so the same commands can be used from Shortcuts.app, Automator or
-// a shell alias:  "Fable Control.app/Contents/MacOS/FableControl" --run model-start
+// a shell alias:  "AI Control.app/Contents/MacOS/AIControl" --run model-start
 private enum Headless {
     // A server that keeps running must not keep this command alive; docker.sh and
     // stop.sh finish on their own, so those are waited for and report a real status.
@@ -1016,6 +1131,9 @@ private enum Headless {
         "litellm-start": ("scripts/setup-litellm.sh", ["up"], "litellm"),
         "litellm-stop": ("scripts/setup-litellm.sh", ["down"], "litellm"),
         "litellm-restart": ("scripts/setup-litellm.sh", ["restart"], "litellm"),
+        "ai-control-start": ("scripts/setup-ai-control.sh", ["up"], "ai-control"),
+        "ai-control-stop": ("scripts/setup-ai-control.sh", ["down"], "ai-control"),
+        "ai-control-restart": ("scripts/setup-ai-control.sh", ["restart"], "ai-control"),
         "warp-start": ("scripts/start-cloulflare.sh", [], "warp"),
         "warp-stop": ("scripts/stop-cloulflare.sh", [], "warp"),
         "stop-all": ("scripts/stop-all.sh", [], "stack"),
