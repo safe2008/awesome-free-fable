@@ -41,6 +41,14 @@ model_list:
     model_info:
       max_input_tokens: __MODEL_MAX_INPUT__
       max_output_tokens: __MODEL_MAX_OUTPUT__
+  - model_name: cyber-th-ollama
+    litellm_params:
+      model: openai/hf.co/centillex/Qwen4-35B-A3B-Cyber-TH-GGUF:Q4_K_M
+      api_base: os.environ/OLLAMA_API_BASE
+      api_key: os.environ/OLLAMA_API_KEY
+    model_info:
+      max_input_tokens: __MODEL_MAX_INPUT__
+      max_output_tokens: __MODEL_MAX_OUTPUT__
   - model_name: qwen4-fable-litert
     litellm_params:
       model: openai/__LITERT_MODEL__

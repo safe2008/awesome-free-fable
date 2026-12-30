@@ -112,6 +112,7 @@ echo "  Models   : qwen4-fable-llamacpp (start with: bash scripts/start-th.sh, :
 echo "             qwen4-fable-vllm     (start with: bash scripts/start-vllm.sh, :8092)"
 echo "             muse-glimmer         (start with: bash scripts/start-muse.sh, :8094)"
 echo "             qwen4-coder-ollama   (ollama pull mannix/qwen4-27b-a3b-coder:latest; Ollama on :11434)"
+echo "             cyber-th-ollama      (ollama pull hf.co/centillex/Qwen4-35B-A3B-Cyber-TH-GGUF:Q4_K_M; Ollama on :11434)"
 echo "             qwen4-fable-litert   (start with: bash scripts/start-litert.sh, :9379; model ${LITERT_MODEL})"
 echo "  Context  : the models advertise ${MODEL_CTX} tokens; start each server with the same CTX"
 echo "             (CTX=${MODEL_CTX} bash scripts/start-vllm.sh)"
