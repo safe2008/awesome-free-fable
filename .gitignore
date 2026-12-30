@@ -1,5 +1,6 @@
 models/
 litellm/
+ai-control/
 .moyai/
 *.gguf
 *.gguf_file
